@@ -1,4 +1,0 @@
-#!/bin/sh
-INNER_X=$(ls /tmp/.X11-unix/ 2>/dev/null | sed 's/^X/:/' | grep -v '^:0$' | sort -V | tail -1)
-export DISPLAY="${INNER_X:-:1}"
-exec env -u LD_LIBRARY_PATH stterm -t "stfar2l" -g 90x26 -f "monospace:size=10" -e /usr/bin/far2l --tty --mortal "$@"
