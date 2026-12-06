@@ -1,0 +1,53 @@
+output X11-1 resolution 1280x800
+xwayland enable
+set $mod Mod1
+font pango:monospace 10
+
+# Match y-swayfastcompmgr-simple.cpp Sky-Blue & Slate theme
+client.focused          #38bdf8 #0e7490 #ffffff #38bdf8 #38bdf8
+client.focused_inactive #1e293b #161b22 #cbd5e1 #1e293b #1e293b
+client.unfocused        #1e293b #111827 #94a3b8 #1e293b #1e293b
+default_border normal 2
+gaps inner 10
+gaps outer 6
+gaps bottom 38
+
+# Make apps float like desktop windows (drag with Alt+LeftClick, resize with Alt+RightClick)
+for_window [app_id=".*"] floating enable
+for_window [title="Y-SWAY Freeway Desktop"] floating disable, border none
+for_window [class=".*"] floating enable
+floating_modifier $mod normal
+
+# Shortcuts matching your .cpp setup
+bindsym $mod+Return exec env -u LD_LIBRARY_PATH GDK_BACKEND=wayland /usr/bin/far2l --mortal
+bindsym $mod+Shift+Return exec /usr/local/bin/stfar2l
+bindsym $mod+p exec BEMENU_BACKEND=wayland bemenu-run -H 30 --fn "monospace 11" --tb "#0e7490" --tf "#ffffff" --fb "#161b22" --ff "#f1f5f9" --nb "#161b22" --nf "#cbd5e1" --hb "#0284c7" --hf "#ffffff"
+bindsym $mod+b exec env PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_COOKIE=/home/nick/.config/pulse/cookie brave-browser --ozone-platform=wayland --disable-features=AudioServiceOutOfProcess --audio-backend=pulse --user-data-dir=/tmp/brave-ysw --no-first-run
+bindsym $mod+Shift+q kill
+bindsym $mod+q kill
+bindsym $mod+f fullscreen toggle
+bindsym $mod+Shift+e exec swaynag -t warning -m "Exit Y-SWAY session?" -B "Yes, exit" "swaymsg exit"
+
+# Top Colorful Bar
+bar {
+    swaybar_command waybar
+}
+
+# Launch your custom C App Finder & Desktop Shell inside Sway
+exec env LD_LIBRARY_PATH=/tmp/freeway-stage/usr/local/lib /home/nick/compositor/Mess/y-sway/ysw/freeway-ui/mu_desktop
+bindsym $mod+v exec env PULSE_SERVER=unix:/run/user/1000/pulse/native PULSE_COOKIE=/home/nick/.config/pulse/cookie pavucontrol
+
+# Volume Controls (Hardware keys + Alt+= / Alt+- / Alt+m)
+bindsym XF86AudioRaiseVolume exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-volume @DEFAULT_SINK@ +5%
+bindsym XF86AudioLowerVolume exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-volume @DEFAULT_SINK@ -5%
+bindsym XF86AudioMute exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-mute @DEFAULT_SINK@ toggle
+bindsym $mod+equal exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-volume @DEFAULT_SINK@ +5%
+bindsym $mod+minus exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-volume @DEFAULT_SINK@ -5%
+bindsym $mod+m exec PULSE_SERVER=unix:/run/user/1000/pulse/native pactl set-sink-mute @DEFAULT_SINK@ toggle
+
+# Minimize / Restore Windows in Sway (Alt+n to minimize, Alt+Shift+n to restore)
+bindsym $mod+n move scratchpad
+bindsym $mod+Shift+n scratchpad show
+bindsym $mod+e exec env -u LD_LIBRARY_PATH -u DISPLAY GDK_BACKEND=wayland mousepad --disable-server
+for_window [title="stfar2l"] floating enable, resize set 820 500, move position center
+for_window [app_id="far2l"] floating enable, resize set 880 540, move position center
