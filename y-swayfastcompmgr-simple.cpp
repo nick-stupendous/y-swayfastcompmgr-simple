@@ -1,3690 +1,1106 @@
-#define _Static_assert static_assert
-#define typeof __typeof__
-/* Merged single-file y-swayfastcompmgr-simple.cpp */
-#ifndef _GNU_SOURCE
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#endif
+#include <SDL2/SDL.h>
+#include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
+#include <xkbcommon/xkbcommon.h>
+#include <linux/input-event-codes.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <unordered_map>
+#include <ctime>
+#include <dirent.h>
+#include <fstream>
+extern "C" {
+#include "microui.h"
+}
+extern "C" {
+enum { ATLAS_WHITE = MU_ICON_MAX, ATLAS_FONT };
+enum { ATLAS_WIDTH = 128, ATLAS_HEIGHT = 128 };
+extern const unsigned char atlas_texture[ATLAS_WIDTH * ATLAS_HEIGHT];
+extern const mu_Rect atlas[];
+}
 
 extern "C" {
-
-/* ===== ringbuffer.h ===== */
-/*
- * The MIT License (MIT)
- *
- * Copyright (c) 2013 Philip Thrasher
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy of
- * this software and associated documentation files (the "Software"), to deal in
- * the Software without restriction, including without limitation the rights to
- * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
- * the Software, and to permit persons to whom the Software is furnished to do so,
- * subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
- * FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
- * COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
- * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
- * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
- *
- *
- *
- * Philip Thrasher's Crazy Awesome Ring Buffer Macros!
- *
- * Below you will find some naughty macros for easy owning and manipulating
- * generic ring buffers. Yes, they are slightly evil in readability, but they
- * are really fast, and they work great.
- *
- * Example usage:
- *
- * #include <stdio.h>
- *
- * // So we can use this in any method, this gives us a typedef
- * // named 'intBuffer'.
- * ringBuffer_typedef(int, intBuffer);
- *
- * int main() {
- *   // Declare vars.
- *   intBuffer myBuffer;
- *
- *   bufferInit(myBuffer,1024,int);
- *
- *   // We must have the pointer. All of the macros deal with the pointer.
- *   // (except for init.)
- *   intBuffer* myBuffer_ptr;
- *   myBuffer_ptr = &myBuffer;
- *
- *   // Write two values.
- *   bufferWrite(myBuffer_ptr,37);
- *   bufferWrite(myBuffer_ptr,72);
- *
- *   // Read a value into a local variable.
- *   int first;
- *   bufferRead(myBuffer_ptr,first);
- *   assert(first == 37); // true
- *
- *   // Get reference of the current element to avoid copies
- *   int* second_ptr = &bufferReadPeek(myBuffer_ptr);
- *   assert(*second_ptr == 72); // true
- *   operate_on_reference(second_prt);
- *
- *   // move to next value
- *   bufferReadSkip(myBuffer_ptr);
- *
- *   return 0;
- * }
- *
- */
-
-#ifndef _ringbuffer_h
-#define _ringbuffer_h
-
-#include <string.h>
-
-/* Setting RINGBUFFER_USE_STATIC_MEMORY to 1 will use a static memory area
- * allocated for the ringbuffer instead of a dynamic one, useful if there is no
- * dynamic allocation or the buffer will always be around anyways. There is no
- * bufferDestroy() in this case */
-#ifndef RINGBUFFER_USE_STATIC_MEMORY
-#define RINGBUFFER_USE_STATIC_MEMORY 0
-#endif
-
-/* Setting RINGBUFFER_AVOID_MODULO to 1 will replace the modulo operations with
- * comparisons, useful if there is no hardware divide operations */
-#ifndef RINGBUFFER_AVOID_MODULO
-#define RINGBUFFER_AVOID_MODULO 0
-#endif
-
-#define ringBuffer_typedef(T, NAME) \
-  typedef struct { \
-    int size; \
-    int start; \
-    int end; \
-    T* elems; \
-  } NAME
-
-
-/* To allow for S elements to be stored we allocate space for (S + 1) elements,
- * otherwise a full buffer would be indistinguishable from an empty buffer.
- *
- * Also as the elements will be accessed like an array it makes sense to pad
- * the type of the elements to the platform wordsize, otherwise you will end up
- * with unaligned accesses. */
-#if RINGBUFFER_USE_STATIC_MEMORY == 1
-#define bufferInit(BUF, S, T) \
-  { \
-    static T StaticBufMemory[S + 1];\
-    BUF.elems = StaticBufMemory; \
-  } \
-    BUF.size = S; \
-    BUF.start = 0; \
-    BUF.end = 0;
-#else
-
-#define bufferInit(BUF, S, T) \
-  do {          \
-  (BUF).size = (S); \
-  (BUF).start = 0; \
-  (BUF).end = 0; \
-  (BUF).elems = (T*)calloc((BUF).size + 1, sizeof(T)); \
-  } while(0)
-
-
-/* Increase the buffer size of dynamic arrays. */
-#define bufferIncrease(BUF, BUFSIZE)                                             \
-  do {                                                                           \
-  const size_t sizeof_t = sizeof( typeof(*(BUF)->elems));                        \
-  typeof((BUF)->elems) ELEMS = (typeof((BUF)->elems))calloc(BUFSIZE+1,sizeof_t); \
-  int NEW_END;                                                                   \
-  if(isBufferEmpty(BUF)){                                                        \
-    NEW_END = 0;                                                                 \
-  } else {                                                                       \
-    if((BUF)->start < (BUF)->end ){                                              \
-      NEW_END = (BUF)->end - (BUF)->start;                                       \
-      memcpy(ELEMS, &(BUF)->elems[(BUF)->start], NEW_END*sizeof_t);              \
-    } else {                                                                     \
-      int COUNT1 = ((BUF)->size + 1 - (BUF)->start);                             \
-      int COUNT2 = (BUF)->end;                                                   \
-      NEW_END = COUNT1 + COUNT2;                                                 \
-      memcpy(ELEMS, &(BUF)->elems[(BUF)->start], COUNT1*sizeof_t);               \
-      memcpy(&ELEMS[COUNT1], (BUF)->elems, COUNT2*sizeof_t);                     \
-    }                                                                            \
-  }                                                                              \
-  free((BUF)->elems);                                                            \
-  (BUF)->start = 0;                                                              \
-  (BUF)->end = NEW_END;                                                          \
-  (BUF)->elems = (ELEMS);                                                        \
-  (BUF)->size = (BUFSIZE);                                                       \
-} while(0)
-
-
-#define bufferDestroy(BUF) \
-  do {                     \
-  free((BUF)->elems);      \
-  } while(0)
-
-#endif
-
-
-#if RINGBUFFER_AVOID_MODULO == 1
-
-#define nextStartIndex(BUF) (((BUF)->start != (BUF)->size) ? ((BUF)->start + 1) : 0)
-#define nextEndIndex(BUF) (((BUF)->end != (BUF)->size) ? ((BUF)->end + 1) : 0)
-
-#else
-
-#define nextStartIndex(BUF) (((BUF)->start + 1) % ((BUF)->size + 1))
-#define nextEndIndex(BUF) (((BUF)->end + 1) % ((BUF)->size + 1))
-
-#endif
-
-#define isBufferEmpty(BUF) ((BUF)->end == (BUF)->start)
-#define isBufferFull(BUF) (nextEndIndex(BUF) == (BUF)->start)
-
-#define bufferWritePeek(BUF) (BUF)->elems[(BUF)->end]
-#define bufferWriteSkip(BUF) \
-  do { \
-  (BUF)->end = nextEndIndex(BUF); \
-  if (isBufferEmpty(BUF)) { \
-    (BUF)->start = nextStartIndex(BUF); \
-  } \
-  } while(0)
-
-#define bufferReadPeek(BUF) (BUF)->elems[(BUF)->start]
-#define bufferReadSkip(BUF) \
-  do { \
-  (BUF)->start = nextStartIndex(BUF); \
-  } while(0)
-
-#define bufferWrite(BUF, ELEM) \
-  do { \
-  bufferWritePeek(BUF) = ELEM; \
-  bufferWriteSkip(BUF); \
-  } while(0)
-
-#define bufferRead(BUF, ELEM) \
-  do { \
-  ELEM = bufferReadPeek(BUF); \
-  bufferReadSkip(BUF); \
-  } while(0)
-
-
-#endif
-
-/* ===== comp_rect.h ===== */
-#pragma once
-
-#include <stdbool.h>
-
-typedef struct {
-    short x1;
-    short y1;
-    short x2;
-    short y2;
-    short w;
-    short h;
-} CompRect;
-
-
-
-bool rect_paint_needed(CompRect* ignore_reg, CompRect* reg);
-
-/* ===== cm-util.h ===== */
-#pragma once
-
-#include <sys/time.h>
-#include <string.h>
-
-extern time_t _program_start_secs;
-
-#define likely(x)       __builtin_expect(!!(x), 1)
-#define unlikely(x)     __builtin_expect(!!(x), 0)
-
-#define ACCESS_ONCE(x) (*(volatile typeof(x) *)&(x))
-
-#define READ_ONCE(x) \
-({ typeof(x) ___x = ACCESS_ONCE(x); ___x; })
-
-#define WRITE_ONCE(x, val) \
-do { ACCESS_ONCE(x) = (val); } while (0)
-
-static inline int
-get_time_in_milliseconds() {
-  struct timeval tv;
-  gettimeofday(&tv, NULL);
-  return (tv.tv_sec-_program_start_secs) * 1000 + tv.tv_usec / 1000;
+#define namespace ns_
+#include "xdg-shell-protocol.h"
+#include "wlr-layer-shell-protocol.h"
+#include "xdg-decoration-protocol.h"
+#undef namespace
 }
 
-// normalize double to range 0-1
-static inline double normalize_d(double d) {
-  if (d > 1.0)
-    return 1.0;
-  if (d < 0.0)
-    return 0.0;
-
-  return d;
-}
-
-
-/* ===== cm-root.h ===== */
-#pragma once
-
-#include <stdbool.h>
-
-#define class c_class
-#include <X11/Xlib.h>
-#undef class
-#include <X11/extensions/Xrender.h>
-
-extern Window root;
-extern Picture root_picture;
-extern Picture root_buffer;
-extern int root_width;
-extern int root_height;
-extern const char *root_background_props[];
-
-
-bool root_init();
-Picture root_create_tile();
-
-/* ===== cm-global.h ===== */
-#pragma once
-
-#include <X11/Xlib.h>
-
-extern Atom atom_opacity;
-extern Atom atom_win_type;
-extern Atom atom_pixmap;
-extern Atom atom_wm_state;
-extern Atom atom_net_frame_extents;
-extern Atom atom_gtk_frame_extents;
-extern Atom atom_net_wm_state;
-extern Atom atom_net_wm_state_hidden;
-extern Atom atom_net_wm_state_focused;
-extern Atom atom_net_active_window;
-
-
-extern Display* g_dpy;
-extern int g_screen;
-
-/* ===== cm-window.h ===== */
-#pragma once
-
-#include <stdbool.h>
-
-#include <X11/Xlib.h>
-#include <X11/extensions/Xcomposite.h>
-#include <X11/extensions/Xdamage.h>
-#include <X11/extensions/Xrender.h>
-
-#if COMPOSITE_MAJOR > 0 || COMPOSITE_MINOR >= 2
-#define HAS_NAME_WINDOW_PIXMAP 1
-#endif
-
-#define CAN_DO_USABLE 0
-
-
-typedef enum {
-  WINTYPE_UNKNOWN, // MUST ALWAYS STAY first, due to init optimization in add_win
-  WINTYPE_DESKTOP,
-  WINTYPE_DOCK,
-  WINTYPE_TOOLBAR,
-  WINTYPE_MENU,
-  WINTYPE_UTILITY,
-  WINTYPE_SPLASH,
-  WINTYPE_DIALOG,
-  WINTYPE_NORMAL,
-  WINTYPE_DROPDOWN_MENU,
-  WINTYPE_POPUP_MENU,
-  WINTYPE_TOOLTIP,
-  WINTYPE_NOTIFY,
-  WINTYPE_COMBO,
-  WINTYPE_DND,
-  NUM_WINTYPES
-} wintype;
-
-
-// Cache whether to draw a shadow or not
-
-
-// _NET_WM_STATE is _NET_WM_STATE_HIDDEN (and not _FOCUSED)
-typedef enum {
-  HIDDEN_UNKNOWN, // MUST ALWAYS STAY first, due to init optimization in add_win
-  HIDDEN_YES,
-  HIDDEN_NO,
-  HIDDEN_IGNORE // Don't attempt to look up client state unless there's a good reason
-} hiddentype;
-
-
-typedef enum {
-  SHADOW_UNKNOWN, // MUST ALWAYS STAY first, due to init optimization in add_win
-  SHADOW_FULL,
-  SHADOW_NOCENTER,
-  SHADOW_NO
-} shadowtype;
-
-typedef struct _win {
-  struct _win *next;
-  Window id;
-#if HAS_NAME_WINDOW_PIXMAP
-  Pixmap pixmap;
-#endif
-  XWindowAttributes a;
-#if CAN_DO_USABLE
-  Bool usable; /* mapped and all damaged at one point */
-  XRectangle damage_bounds; /* bounds of damage */
-#endif
-  int mode;
-  int damaged;
-  Damage damage;
-  Picture picture;
-  Picture alpha_pict;
-  Picture alpha_border_pict;
-  Picture shadow_pict;
-  XserverRegion border_size;
-  XserverRegion extents;
-  Picture shadow;
-  int shadow_dx;
-  int shadow_dy;
-  int shadow_width;
-  int shadow_height;
-  unsigned int opacity;
-  bool userdefined_opacity; // Do not set inactive opacity, if the client requests a custom
-  hiddentype hidden_type;
-  wintype window_type;
-  shadowtype shadow_type;
-  unsigned long damage_sequence; /* sequence when damage was created */
-  Bool destroyed;
-  Bool paint_needed;
-  unsigned int left_width;
-  unsigned int right_width;
-  unsigned int top_width;
-  unsigned int bottom_width;
-
-  Bool need_configure;
-  bool configure_size_changed;
-  XConfigureEvent queue_configure;
-
-  /* for drawing translucent windows */
-  XserverRegion border_clip;
-  struct _win *prev_trans;
-} win;
-
-
-extern win *list;
-
-win* find_win(Window id);
-win* find_win_any_parent(Window w);
-
-bool win_state_is_hidden(Window window);
-bool win_is_client(Window window);
-void win_register_client_events(Window window);
-
-/* ===== cm-event.h ===== */
-#pragma once
-
-#include <stdbool.h>
-#include <X11/Xlib.h>
-
-bool event_init(void);
-
-void set_ignore(Display *dpy, unsigned long sequence);
-int should_ignore(Display *dpy, unsigned long sequence);
-void discard_ignore(Display *dpy, unsigned long sequence);
-
-/* ===== ysw-core-shadow.h ===== */
-#ifndef YSW_CORE_SHADOW_H
-#define YSW_CORE_SHADOW_H
-
-#ifndef likely
-#define likely(x)   __builtin_expect(!!(x), 1)
-#endif
-#ifndef unlikely
-#define unlikely(x) __builtin_expect(!!(x), 0)
-#endif
-
-
-typedef struct _conv {
-  int size;
-  double *data;
-} conv;
-
-
-extern conv *gaussian_map;
-extern int shadow_radius;
-extern int Gsize;
-extern unsigned char *shadow_corner;
-extern unsigned char *shadow_top;
-
-extern int shadow_offset_x;
-extern int shadow_offset_y;
-
-conv *make_gaussian_map(double r);
-void presum_gaussian(conv *map);
-void ysw_shadow_fill(unsigned char *data, double opacity,
-                     int width, int height, shadowtype shadow_type);
-
-#endif
-
-/* ===== comp_rect.c ===== */
-
-
-
-
-/// Returns true, if r1 fully contains r2
-static bool rect_contains(CompRect* r1, CompRect* r2){
-    return r1->x1 <= r2->x1 && r1->y1 <= r2->y1 &&
-            r1->x2 >= r2->x2 && r1->y2 >=r2->y2;
-}
-
-
-static bool rects_are_intersecting(CompRect* r1, CompRect* r2)
-{
-    // if the left point of one rect is greater
-    // than the right one of the other, nothing intersects.
-    if(r1->x1 > r2->x2 || r2->x1 > r1->x2){
-        return false;
-    }
-    if(r1->y1 > r2->y2 || r2->y1 > r1->y2){
-        return false;
-    }
-    return true;
-}
-
-/// Check if we can omit painting a window (rect). E.g., a window
-/// completely occluded by another one, does not need to be
-/// painted. Further, we try to select the largest possible ignore region
-/// Based on window and intersection areas.
-bool rect_paint_needed(CompRect* ignore_reg, CompRect* reg){
-    if(rect_contains(ignore_reg, reg)){
-        // the ignore-region completely occludes the window.
-        return false;
-    }
-    if(! rects_are_intersecting(ignore_reg, reg)){
-        // KISS and just use the greater rect as nw ignore region.
-        if(reg->w*reg->h > ignore_reg->w*ignore_reg->h){
-            *ignore_reg = *reg;
-        }
-        return true;
-    }
-
-    // calculate the intersection rect.
-    short x1 = (ignore_reg->x1 > reg->x1) ? ignore_reg->x1 : reg->x1;
-    short x2 = (ignore_reg->x2 < reg->x2) ? ignore_reg->x1 : reg->x1;
-    short y1 = (ignore_reg->y1 > reg->y1) ? ignore_reg->y1 : reg->y1;
-    short y2 = (ignore_reg->y2 < reg->y2) ? ignore_reg->y1 : reg->y1;
-    short w = x2 - x1;
-    short h = y2 - y1;
-
-    // KISS and just use the biggest rect as nw ignore rect
-    if(reg->w*reg->h > ignore_reg->w*ignore_reg->h){
-        *ignore_reg = *reg;
-    }
-    if(w*h > ignore_reg->w*ignore_reg->h){
-        CompRect r_intersect = {.x1 = x1, .y1 = y1,
-                  .x2 = x2, .y2 = y2,
-                  .w = w, .h = h };
-        *ignore_reg = r_intersect;
-    }
-    return true;
-}
-
-/* ===== cm-util.c ===== */
-
-
-time_t _program_start_secs = 0;
-
-/* ===== cm-root.c ===== */
-
-#include <stdio.h>
-#include <stdbool.h>
-#include <string.h>
-
-
-Window root;
-Picture root_picture;
-Picture root_buffer;
-int root_width;
-int root_height;
-
-const char *root_background_props[] = {
-  "_XROOTPMAP_ID",
-  "_XSETROOT_ID",
-  0
+static constexpr int DESKBAR_W = 0;
+static constexpr int PANEL_H   = 38;
+static constexpr int TITLE_H   = 26;
+
+struct Client {
+    wl_resource *surface = nullptr;
+    wl_resource *xdg_surface = nullptr;
+    wl_resource *xdg_toplevel = nullptr;
+    wl_resource *xdg_popup = nullptr;
+    wl_resource *layer_surface = nullptr;
+    wl_resource *buffer = nullptr;
+    wl_resource *frame_cb = nullptr;
+    Client *parent = nullptr;
+    SDL_Texture *tex = nullptr;
+    int x = 96, y = 48, w = 0, h = 0;
+    int rel_x = 0, rel_y = 0;
+    int saved_x = 96, saved_y = 48, saved_w = 960, saved_h = 640;
+    bool configured = false;
+    bool decorated = false;
+    bool ssd_negotiated = false;
+    bool maximized = false;
+    bool minimized = false;
+    std::string title;
 };
 
+struct Compositor {
+    wl_display *display = nullptr;
+    wl_event_loop *loop = nullptr;
+    wl_event_source *timer = nullptr;
+    SDL_Window *win = nullptr;
+    SDL_Renderer *ren = nullptr;
+    std::vector<Client *> clients;
+    Client *focused = nullptr;
+    Client *hover = nullptr;
+    Client *dragging = nullptr;
+    Client *resizing = nullptr;
+    int drag_ox = 0, drag_oy = 0;
+    int resize_start_w = 0, resize_start_h = 0, resize_mx = 0, resize_my = 0;
+    bool mod_drag = false;
+    int cascade_idx = 0;
+};
 
-static inline int
-_get_valid_pixmap_depth(Pixmap pxmap) {
-  if (!pxmap) return 0;
+static Compositor g_comp;
+static std::unordered_map<wl_client *, wl_resource *> g_ptrs;
+static std::unordered_map<wl_client *, wl_resource *> g_kbds;
 
-  Window rroot = None;
-  int rx = 0, ry = 0;
-  unsigned rwid = 0, rhei = 0, rborder = 0, rdepth = 0;
-  // In some window managers without managed desktops or also in some versions of
-  // xfce (4.18), the found pixmap is invalid having a size of zero.
-  bool is_valid =  XGetGeometry(g_dpy, pxmap, &rroot, &rx, &ry,
-        &rwid, &rhei, &rborder, &rdepth) && rwid && rhei;
-  if(is_valid){
-    return rdepth;
-  }
-  return 0;
+static wl_resource *get_ptr(Client *c) {
+    if (!c || !c->surface) return nullptr;
+    auto it = g_ptrs.find(wl_resource_get_client(c->surface));
+    return (it != g_ptrs.end()) ? it->second : nullptr;
+}
+static wl_resource *get_kbd(Client *c) {
+    if (!c || !c->surface) return nullptr;
+    auto it = g_kbds.find(wl_resource_get_client(c->surface));
+    return (it != g_kbds.end()) ? it->second : nullptr;
 }
 
-
-// XRenderFind(Standard)Format() is a roundtrip, so cache the results
-static XRenderPictFormat* renderformats[ 33 ] = {NULL};
-
-static Picture _create_background_pict(Pixmap pix, int depth)
-{
-  XRenderPictureAttributes pa;
-  // Stay safe, and do not cache the fallback render format without further research.
-  renderformats[0] = NULL;
-  if (renderformats[depth] == NULL) {
-    switch(depth){
-      case 0:
-          break;
-      case 1:
-          renderformats[1] = XRenderFindStandardFormat(g_dpy, PictStandardA1);
-          break;
-      case 8:
-          renderformats[8] = XRenderFindStandardFormat(g_dpy, PictStandardA8);
-          break;
-      case 24:
-          renderformats[24] = XRenderFindStandardFormat(g_dpy, PictStandardRGB24);
-          break;
-      case 32:
-          renderformats[32] = XRenderFindStandardFormat(g_dpy, PictStandardARGB32);
-          break;
-      default: {
-          fprintf(stderr, "Unhandled root background depth %d - please report!\n", depth);
-          break;
-      }
-    }
-    if (renderformats[depth] == NULL) {
-      // Use renderformats[0] for all fallback-depths
-      depth = 0;
-      renderformats[0] = XRenderFindVisualFormat(g_dpy, DefaultVisual(g_dpy, g_screen));
-    }
-  }
-
-  pa.repeat = True;
-  return XRenderCreatePicture(g_dpy, pix, renderformats[depth], CPRepeat, &pa);
-}
-
-bool root_init(){
-  XRenderPictureAttributes pa;
-  root_width = DisplayWidth(g_dpy, g_screen);
-  root_height = DisplayHeight(g_dpy, g_screen);
-
-  pa.subwindow_mode = IncludeInferiors;
-  root_picture = XRenderCreatePicture(g_dpy, root,
-    XRenderFindVisualFormat(g_dpy, DefaultVisual(g_dpy, g_screen)),
-    CPSubwindowMode, &pa);
-  return true;
-}
-
-/// Create the root background picture. First check, if the root window already
-/// has a valid corresponding pixmap. If so, do not overwrite it, such that e.g.
-/// openbox's root background image is preserved. Create the picture using the
-/// same depth, otherwise we're flooded with errors like
-/// "error 143 (BadPicture) request 139 minor 8 serial 78698". If no valid
-/// background pixmap is found, we create one ourselves using DefaultVisual()
-/// and set a fixed solid background color.
-Picture root_create_tile() {
-  Picture picture;
-  Atom actual_type;
-  Pixmap pixmap;
-  int actual_format;
-  unsigned long nitems;
-  unsigned long bytes_after;
-  unsigned char *prop;
-  unsigned pict_depth = 0;
-  bool fill;
-  int p;
-  int res;
-  const char* valid_pix_str;
-
-  pixmap = None;
-
-  for (p=0; root_background_props[p]; p++) {
-    prop = NULL;
-    res = XGetWindowProperty(g_dpy, root,
-          XInternAtom(g_dpy, root_background_props[p], False),
-          0, 4, False, AnyPropertyType, &actual_type,
-          &actual_format, &nitems, &bytes_after, &prop);
-    if (res != Success || prop == NULL ){
-      continue;
-    }
-    if(actual_type == atom_pixmap
-          && actual_format == 32 && nitems == 1) {
-      memcpy(&pixmap, prop, 4);
-    }
-    XFree(prop);
-    pict_depth = _get_valid_pixmap_depth(pixmap);
-    if(pict_depth){
-      break;
+static void launch_app(const char *cmd) {
+    char bg[1024];
+    if (strstr(cmd, "brave")) {
+        snprintf(bg, sizeof(bg),
+            "env -u LD_LIBRARY_PATH -u DISPLAY brave-browser-stable --no-sandbox --ozone-platform=wayland "
+            "--disable-gpu --disable-gpu-sandbox --disable-features=AudioServiceOutOfProcess,GlobalShortcutsPortal "
+            "--class=BraveYSW --user-data-dir=/tmp/brave-ysw-$$ --no-first-run >/tmp/ysw-app.log 2>&1 &");
+    } else if (strstr(cmd, "firefox")) {
+        snprintf(bg, sizeof(bg),
+            "mkdir -p /tmp/ff-ysw-$$ && env -u LD_LIBRARY_PATH -u DISPLAY MOZ_ENABLE_WAYLAND=1 %s "
+            "--no-remote --profile /tmp/ff-ysw-$$ >/tmp/ysw-app.log 2>&1 &", cmd);
     } else {
-      pixmap = None;
+        snprintf(bg, sizeof(bg),
+            "env -u LD_LIBRARY_PATH -u DISPLAY GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland "
+            "SDL_VIDEODRIVER=wayland WINIT_UNIX_BACKEND=wayland %s >/tmp/ysw-app.log 2>&1 &", cmd);
     }
-  }
-
-  if(pixmap == None){
-    valid_pix_str = "invalid";
-    pixmap = XCreatePixmap(g_dpy, root, 1, 1, DefaultDepth(g_dpy, g_screen));
-    fill = true;
-  } else {
-    valid_pix_str = "valid";
-    fill = false;
-  }
-  fprintf(stderr, "info: root background pixmap is %s.\n", valid_pix_str);
-  picture = _create_background_pict(pixmap, pict_depth);
-
-  if (fill) {
-    XRenderColor  c;
-    c.red = c.green = c.blue = 0x8080;
-    c.alpha = 0xffff;
-    XRenderFillRectangle(
-      g_dpy, PictOpSrc, picture, &c, 0, 0, 1, 1);
-  }
-  return picture;
-}
-
-
-
-/* ===== cm-global.c ===== */
-
-
-
-Atom atom_opacity;
-Atom atom_win_type;
-Atom atom_pixmap;
-Atom atom_wm_state;
-Atom atom_net_frame_extents;
-Atom atom_gtk_frame_extents;
-Atom atom_net_wm_state;
-Atom atom_net_wm_state_hidden;
-Atom atom_net_wm_state_focused;
-Atom atom_net_active_window;
-
-Display* g_dpy = NULL;
-int g_screen = 0;
-
-/* ===== cm-window.c ===== */
-
-#include <stdio.h>
-
-#include <X11/Xatom.h>
-
-
-
-win *list;
-
-typedef struct _AtomArr {
-  Atom *atoms;
-  unsigned long n_items;
-} AtomArr;
-
-
-_Static_assert (sizeof(Atom) == sizeof(long),
-                "_query_atom_values depends on long-sized atom. See XGetWindowProperty");
-
-static AtomArr _query_atom_values(Window window, Atom property) {
-  Atom actual_type;
-  int actual_format;
-  unsigned long n_items, bytes_after;
-  Atom *atoms = NULL;
-  AtomArr ret;
-
-  set_ignore(g_dpy, NextRequest(g_dpy));
-  int result = XGetWindowProperty(g_dpy, window, property, 0, (~0L), False,
-                                  XA_ATOM, &actual_type, &actual_format,
-                                  &n_items, &bytes_after, (unsigned char**)&atoms);
-  if(result != Success || atoms == NULL){
-    memset(&ret, 0, sizeof(AtomArr));
-    return ret;
-  }
-  if(unlikely(actual_format != 32)){
-    fprintf(stderr, "fastcompmgr error: expected actual_format==32, got %d\n",
-            actual_format);
-    XFree(atoms);
-    memset(&ret, 0, sizeof(AtomArr));
-    return ret;
-  }
-  ret.atoms = atoms;
-  ret.n_items = n_items;
-  return ret;
-}
-
-
-static bool win_has_atom(Window window, Atom atom){
-  Atom type = None;
-  int format;
-  unsigned long nitems, after;
-  unsigned char *data = NULL;
-  int res;
-
-  set_ignore(g_dpy, NextRequest(g_dpy));
-  res = XGetWindowProperty(
-    g_dpy, window, atom, 0, 0, False,
-    AnyPropertyType, &type, &format, &nitems,
-    &after, &data);
-  if (likely(res == Success && data != NULL )) {
-      XFree(data);
-      if (likely(type)) return true;
-  }
-  return false;
-}
-
-
-win* find_win(Window id) {
-  win *w;
-  for (w = list; w; w = w->next) {
-    if (w->id == id && !w->destroyed)
-      return w;
-  }
-  return NULL;
-}
-
-
-win* find_win_any_parent(Window w) {
-  Window root, parent;
-  Window *children;
-  win* res = NULL;
-  unsigned int nchildren;
-  // FIXME: find_win should rather return the window in constant time
-  if((res=find_win(w)) != NULL){
-      return res;
-  }
-  set_ignore(g_dpy, NextRequest(g_dpy));
-  if (!XQueryTree(g_dpy, w, &root,
-      &parent, &children, &nchildren)) {
-    return NULL;
-  }
-  if (children) XFree((char *)children);
-  if(parent == root){
-      return NULL;
-  }
-  return find_win_any_parent(parent);
-}
-
-
-bool win_state_is_hidden(Window window) {
-  AtomArr atom_arr;
-  bool hidden;
-  atom_arr = _query_atom_values(window, atom_net_wm_state);
-  if(atom_arr.atoms == NULL) {
-    return false;
-  }
-  hidden = false;
-  for(unsigned long i=0; i<atom_arr.n_items; i++) {
-    // After i3 restart in tabbed mode, a window may be _NET_WM_STATE_HIDDEN AND
-    // _NET_WM_STATE_FOCUSED (a bug?), rendering it blank. Let's dissalow hidden
-    // focused windows.
-    if (atom_arr.atoms[i] == atom_net_wm_state_hidden) {
-      hidden = true;
-    } else if (atom_arr.atoms[i] == atom_net_wm_state_focused) {
-      hidden = false;
-      break;
-    }
-  }
-  XFree(atom_arr.atoms);
-  return hidden;
-}
-
-
-bool win_is_client(Window window){
-  return win_has_atom(window, atom_wm_state);
-}
-
-
-void win_register_client_events(Window window)
-{
-  XSelectInput(g_dpy, window, PropertyChangeMask);
-}
-
-/* ===== cm-event.c ===== */
-
-#include <stdlib.h>
-
-
-
-
-ringBuffer_typedef(unsigned long, IgnoreErrRingbuf);
-static IgnoreErrRingbuf ignore_ringbuf;
-static IgnoreErrRingbuf* p_ignore_ringbuf = &ignore_ringbuf;
-
-
-
-void set_ignore(Display *dpy, unsigned long sequence) {
-  if(unlikely(isBufferFull(p_ignore_ringbuf))) {
-    bufferIncrease(p_ignore_ringbuf, p_ignore_ringbuf->size*2);
-  }
-  bufferWrite(p_ignore_ringbuf, sequence);
-}
-
-
-int should_ignore(Display *dpy, unsigned long sequence) {
-  unsigned long buf_seq;
-  discard_ignore(dpy, sequence);
-  if(isBufferEmpty(p_ignore_ringbuf)) return False;
-  buf_seq = bufferReadPeek(p_ignore_ringbuf);
-  return buf_seq == sequence;
-}
-
-
-void discard_ignore(Display *dpy, unsigned long sequence) {
-  while(! isBufferEmpty(p_ignore_ringbuf)){
-    unsigned long buf_seq;
-    buf_seq = bufferReadPeek(p_ignore_ringbuf);
-    if ((long) (sequence - buf_seq) > 0) {
-      bufferReadSkip(p_ignore_ringbuf);
-    } else {
-      break;
-    }
-  }
-}
-
-bool event_init()
-{
-  bufferInit(ignore_ringbuf, 2048, unsigned long);
-  return true;
-}
-
-/* ===== ysw-core-shadow.c ===== */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#include <math.h>
-#include <stdlib.h>
-#include <string.h>
-#include <assert.h>
-#include <stdbool.h>
-
-int shadow_offset_x = -15;
-int shadow_offset_y = -15;
-
-static double
-gaussian(double r, double x, double y) {
-  return ((1 / (sqrt(2 * M_PI * r))) *
-      exp((- (x * x + y * y)) / (2 * r * r)));
-}
-
-conv *gaussian_map;
-int shadow_radius = 12;
-int Gsize = -1;
-unsigned char *shadow_corner = NULL;
-unsigned char *shadow_top = NULL;
-
-conv *
-make_gaussian_map(double r) {
-  conv *c;
-  int size = ((int) ceil((r * 3)) + 1) & ~1;
-  int center = size / 2;
-  int x, y;
-  double t;
-  double g;
-
-  c = (conv *)malloc(sizeof(conv) + size * size * sizeof(double));
-  c->size = size;
-  c->data = (double *) (c + 1);
-  t = 0.0;
-
-  for (y = 0; y < size; y++) {
-    for (x = 0; x < size; x++) {
-      g = gaussian(r, (double) (x - center), (double) (y - center));
-      t += g;
-      c->data[y * size + x] = g;
-    }
-  }
-
-/*  printf("gaussian total %f\n", t); */
-
-  for (y = 0; y < size; y++) {
-    for (x = 0; x < size; x++) {
-      c->data[y * size + x] /= t;
-    }
-  }
-
-  return c;
-}
-
-/*
- * A picture will help
- *
- *      -center   0                width  width+center
- *  -center +-----+-------------------+-----+
- *          |     |                   |     |
- *          |     |                   |     |
- *        0 +-----+-------------------+-----+
- *          |     |                   |     |
- *          |     |                   |     |
- *          |     |                   |     |
- *   height +-----+-------------------+-----+
- *          |     |                   |     |
- * height+  |     |                   |     |
- *  center  +-----+-------------------+-----+
- */
-
-static unsigned char
-sum_gaussian(conv *map, double opacity,
-             int x, int y, int width, int height) {
-  int fx, fy;
-  double *g_data;
-  double *g_line = map->data;
-  int g_size = map->size;
-  int center = g_size / 2;
-  int fx_start, fx_end;
-  int fy_start, fy_end;
-  double v;
-
-  /*
-   * Compute set of filter values which are "in range",
-   * that's the set with:
-   *    0 <= x + (fx-center) && x + (fx-center) < width &&
-   *  0 <= y + (fy-center) && y + (fy-center) < height
-   *
-   *  0 <= x + (fx - center)    x + fx - center < width
-   *  center - x <= fx    fx < width + center - x
-   */
-
-  fx_start = center - x;
-  if (fx_start < 0) fx_start = 0;
-  fx_end = width + center - x;
-  if (fx_end > g_size) fx_end = g_size;
-
-  fy_start = center - y;
-  if (fy_start < 0) fy_start = 0;
-  fy_end = height + center - y;
-  if (fy_end > g_size) fy_end = g_size;
-
-  g_line = g_line + fy_start * g_size + fx_start;
-
-  v = 0;
-
-  for (fy = fy_start; fy < fy_end; fy++) {
-    g_data = g_line;
-    g_line += g_size;
-
-    for (fx = fx_start; fx < fx_end; fx++) {
-      v += *g_data++;
-    }
-  }
-
-  if (v > 1) v = 1;
-
-  return ((unsigned char) (v * opacity * 255.0));
-}
-
-/* precompute shadow corners and sides
-   to save time for large windows */
-void
-presum_gaussian(conv *map) {
-  int center = map->size/2;
-  int opacity, x, y;
-
-  Gsize = map->size;
-
-  if (shadow_corner) free((void *)shadow_corner);
-  if (shadow_top) free((void *)shadow_top);
-
-  shadow_corner = (unsigned char *)(malloc((Gsize + 1) * (Gsize + 1) * 26));
-  shadow_top = (unsigned char *)(malloc((Gsize + 1) * 26));
-
-  for (x = 0; x <= Gsize; x++) {
-    shadow_top[25 * (Gsize + 1) + x] =
-      sum_gaussian(map, 1, x - center, center, Gsize * 2, Gsize * 2);
-
-    for (opacity = 0; opacity < 25; opacity++) {
-      shadow_top[opacity * (Gsize + 1) + x] =
-        shadow_top[25 * (Gsize + 1) + x] * opacity / 25;
-    }
-
-    for (y = 0; y <= x; y++) {
-      shadow_corner[25 * (Gsize + 1) * (Gsize + 1) + y * (Gsize + 1) + x]
-        = sum_gaussian(map, 1, x - center, y - center, Gsize * 2, Gsize * 2);
-      shadow_corner[25 * (Gsize + 1) * (Gsize + 1) + x * (Gsize + 1) + y]
-        = shadow_corner[25 * (Gsize + 1) * (Gsize + 1) + y * (Gsize + 1) + x];
-
-      for (opacity = 0; opacity < 25; opacity++) {
-        shadow_corner[opacity * (Gsize + 1) * (Gsize + 1)
-                      + y * (Gsize + 1) + x]
-          = shadow_corner[opacity * (Gsize + 1) * (Gsize + 1)
-                          + x * (Gsize + 1) + y]
-          = shadow_corner[25 * (Gsize + 1) * (Gsize + 1)
-                          + y * (Gsize + 1) + x] * opacity / 25;
-      }
-    }
-  }
-}
-
-/// Make that part of the shadow transparent that is immediately below its window
-static void make_transparent_shadowcenter(int width, int height, int swidth, int sheight,
-                                          unsigned char *data){
-  int ylimit;
-  int x, y;
-  int x_diff;
-
-  if(shadow_offset_x < 0){
-    x = -shadow_offset_x;
-    if(swidth - x < width){
-      x_diff = swidth-x;
-    } else {
-      x_diff = width;
-    }
-  } else {
-    x = 0;
-    x_diff = width - shadow_offset_x;
-  }
-
-  if(shadow_offset_y < 0){
-    y = -shadow_offset_y;
-    if(sheight - y < height){
-      ylimit = sheight;
-    } else {
-      ylimit = height + y;
-    }
-  } else {
-    y = 0;
-    ylimit = height - shadow_offset_y;
-  }
-
-  if(likely(x_diff > 0)){
-    assert(y >=0);
-    assert(ylimit <= sheight);
-    assert(x >=0 && x < swidth);
-    assert(x+x_diff <= swidth);
-    for(; y < ylimit ; y++){
-      memset(&data[y * swidth + x], 0, x_diff);
-    }
-  }
-}
-
-void
-ysw_shadow_fill(unsigned char *data, double opacity,
-                int width, int height, shadowtype shadow_type) {
-  int gsize = gaussian_map->size;
-  int ylimit, xlimit;
-  int swidth = width + gsize;
-  int sheight = height + gsize;
-  int center = gsize / 2;
-  int x, y;
-  unsigned char d;
-  int x_diff;
-  int opacity_int = (int)(opacity * 25);
-
-  /*
-   * Build the gaussian in sections
-   */
-
-  /*
-   * center (fill the complete data array)
-   */
-
-  if (Gsize > 0) {
-    d = shadow_top[opacity_int * (Gsize + 1) + Gsize];
-  } else {
-    d = sum_gaussian(gaussian_map,
-      opacity, center, center, width, height);
-  }
-
-  memset(data, d, sheight * swidth);
-
-  /*
-   * corners
-   */
-
-  ylimit = gsize;
-  if (ylimit > sheight / 2) ylimit = (sheight + 1) / 2;
-
-  xlimit = gsize;
-  if (xlimit > swidth / 2) xlimit = (swidth + 1) / 2;
-
-  for (y = 0; y < ylimit; y++)
-    for (x = 0; x < xlimit; x++) {
-      if (xlimit == Gsize && ylimit == Gsize) {
-        d = shadow_corner[opacity_int * (Gsize + 1) * (Gsize + 1)
-                          + y * (Gsize + 1) + x];
-      } else {
-        d = sum_gaussian(gaussian_map,
-          opacity, x - center, y - center, width, height);
-      }
-      data[y * swidth + x] = d;
-      data[(sheight - y - 1) * swidth + x] = d;
-      data[(sheight - y - 1) * swidth + (swidth - x - 1)] = d;
-      data[y * swidth + (swidth - x - 1)] = d;
-    }
-
-  /*
-   * top/bottom
-   */
-
-  x_diff = swidth - (gsize * 2);
-  if (x_diff > 0 && ylimit > 0) {
-    for (y = 0; y < ylimit; y++) {
-      if (ylimit == Gsize) {
-        d = shadow_top[opacity_int * (Gsize + 1) + y];
-      } else {
-        d = sum_gaussian(gaussian_map,
-          opacity, center, y - center, width, height);
-      }
-      memset(&data[y * swidth + gsize], d, x_diff);
-      memset(&data[(sheight - y - 1) * swidth + gsize], d, x_diff);
-    }
-  }
-
-  /*
-   * sides
-   */
-
-  for (x = 0; x < xlimit; x++) {
-    if (xlimit == Gsize) {
-      d = shadow_top[opacity_int * (Gsize + 1) + x];
-    } else {
-      d = sum_gaussian(gaussian_map,
-        opacity, x - center, center, width, height);
-    }
-    for (y = gsize; y < sheight - gsize; y++) {
-      data[y * swidth + x] = d;
-      data[y * swidth + (swidth - x - 1)] = d;
-    }
-  }
-
-  switch (shadow_type) {
-  case SHADOW_UNKNOWN:
-  case SHADOW_NO: assert(false);
-  case SHADOW_FULL: break;
-  case SHADOW_NOCENTER:
-    make_transparent_shadowcenter(width, height, swidth, sheight, data);
-  }
-}
-
-/* ===== fastcompmgr.c ===== */
-/*
- * fastcompmgr - a _fast_ compositor for X11
- *
- * based on xcompmgr - copyright (c) 2003, keith packard
- *                                   2008, Dana Jansens
- *          compton                  2011, Christopher Jeffrey
- *          fastcompmgr              2023, Tycho Kirchner
- *
- * copyright (c) 2023, Tycho Kirchner
- * See LICENSE for more information.
- *
- */
-
-#include <assert.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <limits.h>
-#include <math.h>
-#include <sys/poll.h>
-#include <sys/time.h>
-#include <time.h>
-#include <unistd.h>
-#include <getopt.h>
-
-#include <X11/Xlib.h>
-#include <X11/Xutil.h>
-#include <X11/Xatom.h>
-#include <X11/extensions/Xcomposite.h>
-#include <X11/extensions/Xdamage.h>
-#include <X11/extensions/Xrender.h>
-
-
-
-typedef struct _ignore {
-  struct _ignore *next;
-  unsigned long sequence;
-} ignore;
-
-
-
-typedef struct _fade {
-  struct _fade *next;
-  win *w;
-  double cur;
-  double finish;
-  double step;
-  void (*callback) (Display *dpy, win *w);
-  Display *dpy;
-} fade;
-
-fade *fades;
-Display *dpy;
-Picture black_picture;
-Picture cshadow_picture;
-Picture root_tile;
-XserverRegion all_damage;
-XserverRegion g_xregion_tmp;
-Bool all_damage_is_dirty;
-Bool clip_changed;
-#if HAS_NAME_WINDOW_PIXMAP
-Bool has_name_pixmap;
-#endif
-int xfixes_event, xfixes_error;
-int damage_event, damage_error;
-int composite_event, composite_error;
-int render_event, render_error;
-Bool synchronize;
-int composite_opcode;
-static Bool g_paint_ignore_region_is_dirty = True;
-
-Atom win_type[NUM_WINTYPES];
-double win_type_opacity[NUM_WINTYPES];
-Bool win_type_shadow[NUM_WINTYPES];
-Bool win_type_fade[NUM_WINTYPES];
-
-#define REGISTER_PROP "_NET_WM_CM_S"
-
-#define OPAQUE 0xffffffff
-
-
-#define WINDOW_SOLID 0
-#define WINDOW_TRANS 1
-#define WINDOW_ARGB 2
-
-#ifndef DEBUG_REPAINT
-#define DEBUG_REPAINT 0
-#endif
-#ifndef DEBUG_EVENTS
-#define DEBUG_EVENTS 0
-#endif
-#ifndef MONITOR_REPAINT
-#define MONITOR_REPAINT 0
-#endif
-
-static void
-determine_mode(Display *dpy, win *w);
-static bool
-is_gtk_frame_extent(Display *dpy, Window w);
-
-static double
-get_opacity_percent(Display *dpy, win *w);
-static void
-do_configure_win(Display *dpy, win* w);
-static void
-set_paint_ignore_region_dirty(void);
-
-static XserverRegion
-win_extents(Display *dpy, win *w);
-
-double shadow_opacity = .75;
-
-double fade_in_step = 0.028;
-double fade_out_step = 0.03;
-int fade_delta = 10;
-int fade_time = 0;
-Bool fade_trans = False;
-
-double inactive_opacity = 0;
-double frame_opacity = 0;
-
-#define INACTIVE_OPACITY \
-(unsigned long)((double)inactive_opacity * OPAQUE)
-
-#define IS_NORMAL_WIN(w) \
-((w) && ((w)->window_type == WINTYPE_NORMAL \
-         || (w)->window_type == WINTYPE_UTILITY))
-
-#define HAS_FRAME_OPACITY(w) (frame_opacity && (w)->top_width)
-
-/* For shadow precomputation */
-
-
-fade *
-find_fade(win *w) {
-  fade *f;
-
-  for (f = fades; f; f = f->next) {
-    if (f->w == w) return f;
-  }
-
-  return 0;
-}
-
-void
-dequeue_fade(Display *dpy, fade *f) {
-  fade **prev;
-
-  for (prev = &fades; *prev; prev = &(*prev)->next) {
-    if (*prev == f) {
-      *prev = f->next;
-      if (f->callback) {
-        (*f->callback)(dpy, f->w);
-      }
-      free(f);
-      break;
-    }
-  }
-}
-
-void
-cleanup_fade(Display *dpy, win *w) {
-  fade *f = find_fade (w);
-  if (f) {
-    dequeue_fade(dpy, f);
-  }
-}
-
-void
-enqueue_fade(Display *dpy, fade *f) {
-  if (!fades) {
-    fade_time = get_time_in_milliseconds() + fade_delta;
-  }
-  f->next = fades;
-  fades = f;
-}
-
-static void
-set_fade(Display *dpy, win *w, double start,
-         double finish, double step,
-         void(*callback) (Display *dpy, win *w),
-         Bool exec_callback, Bool override) {
-  fade *f;
-
-  f = find_fade(w);
-  if (!f) {
-    f = (fade *)malloc(sizeof(fade));
-    f->next = 0;
-    f->w = w;
-    f->cur = start;
-    enqueue_fade(dpy, f);
-  } else if (!override) {
-    return;
-  } else {
-    if (exec_callback && f->callback) {
-      (*f->callback)(dpy, f->w);
-    }
-  }
-
-  if (finish < 0) finish = 0;
-  if (finish > 1) finish = 1;
-  f->finish = finish;
-
-  if (f->cur < finish) {
-    f->step = step;
-  } else if (f->cur > finish) {
-    f->step = -step;
-  }
-
-  f->callback = callback;
-  w->opacity = f->cur * OPAQUE;
-
-#if 0
-  printf("set_fade start %g step %g\n", f->cur, f->step);
-#endif
-
-  determine_mode(dpy, w);
-
-  if (w->shadow) {
-    // rebuild the shadow
-    XRenderFreePicture(dpy, w->shadow);
-    w->shadow = None;
-    win_extents(dpy, w);
-  }
-
-  /* fading windows need to be drawn, mark
-     them as damaged.  when a window maps,
-     if it tries to fade in but it already
-     at the right opacity (map/unmap/map fast)
-     then it will never get drawn without this
-     until it repaints */
-  w->damaged = 1;
-}
-
-int
-fade_timeout(void) {
-  int now;
-  int delta;
-
-  if (!fades) return -1;
-
-  now = get_time_in_milliseconds();
-  delta = fade_time - now;
-
-  if (delta < 0) delta = 0;
-/* printf("timeout %d\n", delta); */
-
-  return delta;
-}
-
-void
-run_fades(Display *dpy) {
-  int now = get_time_in_milliseconds();
-  fade *next = fades;
-  int steps;
-  Bool need_dequeue;
-
-#if 0
-  printf("run fades\n");
-#endif
-
-  if (fade_time - now > 0) return;
-  steps = 1 + (now - fade_time) / fade_delta;
-
-  while (next) {
-    fade *f = next;
-    win *w = f->w;
-    next = f->next;
-
-    f->cur += f->step * steps;
-    if (f->cur >= 1) {
-      f->cur = 1;
-    } else if (f->cur < 0) {
-      f->cur = 0;
-    }
-
-#if 0
-    printf("opacity now %g\n", f->cur);
-#endif
-
-    w->opacity = f->cur * OPAQUE;
-    need_dequeue = False;
-    if (f->step > 0) {
-      if (f->cur >= f->finish) {
-        w->opacity = f->finish * OPAQUE;
-        need_dequeue = True;
-      }
-    } else {
-      if (f->cur <= f->finish) {
-        w->opacity = f->finish * OPAQUE;
-        need_dequeue = True;
-      }
-    }
-
-    determine_mode(dpy, w);
-
-    if (w->shadow) {
-      // rebuild the shadow
-      XRenderFreePicture(dpy, w->shadow);
-      w->shadow = None;
-      win_extents(dpy, w);
-    }
-
-    /* Must do this last as it might
-       destroy f->w in callbacks */
-    if (need_dequeue) dequeue_fade(dpy, f);
-  }
-
-  fade_time = now + fade_delta;
-}
-
-
-
-
-static XImage *
-make_shadow(Display *dpy, double opacity,
-            int width, int height, shadowtype shadow_type) {
-  XImage *ximage;
-  unsigned char *data;
-  int gsize = gaussian_map->size;
-  int swidth = width + gsize;
-  int sheight = height + gsize;
-
-  data = (unsigned char *)malloc(swidth * sheight * sizeof(unsigned char));
-  if (!data) return 0;
-
-  ximage = XCreateImage(
-    dpy, DefaultVisual(dpy, DefaultScreen(dpy)), 8,
-    ZPixmap, 0, (char *) data, swidth, sheight, 8,
-    swidth * sizeof(unsigned char));
-  if (!ximage) {
-    free(data);
-    return 0;
-  }
-  ysw_shadow_fill(data, opacity, width, height, shadow_type);
-  return ximage;
-}
-
-static Picture
-shadow_picture(Display *dpy, double opacity, shadowtype shadow_type,
-               int width, int height, int *wp, int *hp) {
-  XImage *shadowImage;
-  Pixmap shadowPixmap;
-  Picture shadow_picture;
-  GC gc;
-
-  shadowImage = make_shadow(dpy, opacity, width, height, shadow_type);
-  if (!shadowImage) return None;
-
-  shadowPixmap = XCreatePixmap(dpy, root,
-    shadowImage->width, shadowImage->height, 8);
-
-  if (!shadowPixmap) {
-    XDestroyImage(shadowImage);
-    return None;
-  }
-
-  shadow_picture = XRenderCreatePicture(dpy, shadowPixmap,
-    XRenderFindStandardFormat(dpy, PictStandardA8), 0, 0);
-  if (!shadow_picture) {
-    XDestroyImage(shadowImage);
-    XFreePixmap(dpy, shadowPixmap);
-    return None;
-  }
-
-  gc = XCreateGC(dpy, shadowPixmap, 0, 0);
-  if (!gc) {
-    XDestroyImage(shadowImage);
-    XFreePixmap(dpy, shadowPixmap);
-    XRenderFreePicture(dpy, shadow_picture);
-    return None;
-  }
-
-  XPutImage(
-    dpy, shadowPixmap, gc, shadowImage, 0, 0, 0, 0,
-    shadowImage->width, shadowImage->height);
-
-  *wp = shadowImage->width;
-  *hp = shadowImage->height;
-  XFreeGC(dpy, gc);
-  XDestroyImage(shadowImage);
-  XFreePixmap(dpy, shadowPixmap);
-
-  return shadow_picture;
-}
-
-Picture
-solid_picture(Display *dpy, Bool argb, double a,
-              double r, double g, double b) {
-  Pixmap pixmap;
-  Picture picture;
-  XRenderPictureAttributes pa;
-  XRenderColor c;
-
-  pixmap = XCreatePixmap(dpy, root, 1, 1, argb ? 32 : 8);
-
-  if (!pixmap) return None;
-
-  pa.repeat = True;
-  picture = XRenderCreatePicture(dpy, pixmap,
-    XRenderFindStandardFormat(dpy, argb
-      ? PictStandardARGB32 : PictStandardA8),
-    CPRepeat,
-    &pa);
-
-  if (!picture) {
-    XFreePixmap(dpy, pixmap);
-    return None;
-  }
-
-  c.alpha = a * 0xffff;
-  c.red = r * 0xffff;
-  c.green = g * 0xffff;
-  c.blue = b * 0xffff;
-
-  XRenderFillRectangle(dpy, PictOpSrc, picture, &c, 0, 0, 1, 1);
-  XFreePixmap(dpy, pixmap);
-
-  return picture;
-}
-
-
-static void
-paint_root(Display *dpy) {
-  if (!root_tile) {
-    root_tile = root_create_tile();
-  }
-
-  XRenderComposite(
-    dpy, PictOpSrc, root_tile, None,
-    root_buffer, 0, 0, 0, 0, 0, 0,
-    root_width, root_height);
-}
-
-static shadowtype shadow_find_type(win *w){
-  if(unlikely(!w->window_type) ||
-     ! win_type_shadow[w->window_type] ||
-     is_gtk_frame_extent(dpy, w->id)){
-    return SHADOW_NO;
-  }
-  if (w->mode == WINDOW_SOLID && ! w->a.override_redirect) {
-    return SHADOW_FULL;
-  }
-  if (w->mode != WINDOW_SOLID && w->a.override_redirect) {
-    // GTK4 may may render popups and menus using non-solid override_redirect windows.
-    // Avoid Double-shadow and only draw shadows in case of WINTYPE_NOTIFY. Alternatively,
-    // or additionally, we could use _NET_WM_OPAQUE_REGION, s. also
-    // https://gitlab.gnome.org/GNOME/gtk/-/issues/3879
-    switch(w->window_type){
-    case WINTYPE_NOTIFY: return SHADOW_FULL;
-    default: return SHADOW_NO;
-    }
-  }
-
-  // A non-solid (e.g. ARGB) XOR override_redirect window. Render a shadow for those only
-  // at the borders but not directly below the window. Examples include:
-  // * transparent terminals (ARGB): a center-shadow would make the font less readable
-  // * zoom's screen-share (override_redirect): a center-shadow darkens the whole desktop.
-  //   Note: currently, we do not track whether a window makes use of the XShape extension.
-  //         zoom does, so in the future we may use that instead.
-  return SHADOW_NOCENTER;
-
-}
-
-static bool shadow_should_render(shadowtype t){
-  switch (t) {
-  case SHADOW_UNKNOWN: return false;
-  case SHADOW_FULL: return true;
-  case SHADOW_NOCENTER: return true;
-  case SHADOW_NO: return false;
-  }
-  assert(false);
-  return false;
-}
-
-static XserverRegion
-win_extents(Display *dpy, win *w) {
-  XRectangle r;
-
-  r.x = w->a.x;
-  r.y = w->a.y;
-  r.width = w->a.width + w->a.border_width * 2;
-  r.height = w->a.height + w->a.border_width * 2;
-
-  if(unlikely(w->shadow_type == SHADOW_UNKNOWN)){
-    w->shadow_type = shadow_find_type(w);
-  }
-
-  if (shadow_should_render(w->shadow_type)) {
-    XRectangle sr;
-
-    w->shadow_dx = shadow_offset_x;
-    w->shadow_dy = shadow_offset_y;
-
-    if (!w->shadow) {
-      double opacity = shadow_opacity;
-
-      if (w->mode != WINDOW_SOLID) {
-        opacity = opacity * ((double)w->opacity) / ((double)OPAQUE);
-      }
-
-      if (HAS_FRAME_OPACITY(w)) {
-        opacity = opacity * frame_opacity;
-      }
-
-      w->shadow = shadow_picture(
-        dpy, opacity, w->shadow_type,
-        w->a.width + w->a.border_width * 2,
-        w->a.height + w->a.border_width * 2,
-        &w->shadow_width, &w->shadow_height);
-    }
-
-    sr.x = w->a.x + w->shadow_dx;
-    sr.y = w->a.y + w->shadow_dy;
-    sr.width = w->shadow_width;
-    sr.height = w->shadow_height;
-
-    if (sr.x < r.x) {
-      r.width = (r.x + r.width) - sr.x;
-      r.x = sr.x;
-    }
-
-    if (sr.y < r.y) {
-      r.height = (r.y + r.height) - sr.y;
-      r.y = sr.y;
-    }
-
-    if (sr.x + sr.width > r.x + r.width) {
-      r.width = sr.x + sr.width - r.x;
-    }
-
-    if (sr.y + sr.height > r.y + r.height) {
-      r.height = sr.y + sr.height - r.y;
-    }
-  }
-  if(! w->extents){
-    w->extents = XFixesCreateRegion(dpy, &r, 1);
-  } else {
-    XFixesSetRegion(dpy, w->extents, &r, 1);
-  }
-  return w->extents;
-
-}
-
-static XserverRegion
-border_size(Display *dpy, win *w) {
-  XserverRegion border;
-
-  /*
-   * if window doesn't exist anymore,  this will generate an error
-   * as well as not generate a region.  Perhaps a better XFixes
-   * architecture would be to have a request that copies instead
-   * of creates, that way you'd just end up with an empty region
-   * instead of an invalid XID.
-   */
-
-  set_ignore(dpy, NextRequest(dpy));
-  border = XFixesCreateRegionFromWindow(
-    dpy, w->id, WindowRegionBounding);
-
-  /* translate this */
-  set_ignore(dpy, NextRequest(dpy));
-  XFixesTranslateRegion(dpy, border,
-    w->a.x + w->a.border_width,
-    w->a.y + w->a.border_width);
-
-  return border;
-}
-
-static Window
-find_client_win(Display *dpy, Window win) {
-  Window root, parent;
-  Window *children;
-  unsigned int nchildren;
-  unsigned int i;
-  Window client = 0;
-
-  if(win_is_client(win)){
-    return win;
-  }
-
-  if (!XQueryTree(dpy, win, &root,
-      &parent, &children, &nchildren)) {
-    return 0;
-  }
-
-  for (i = 0; i < nchildren; i++) {
-    client = find_client_win(dpy, children[i]);
-    if (client) break;
-  }
-
-  if (children) XFree((char *)children);
-
-  return client;
-}
-
-static void
-get_frame_extents(win* w,
-                  unsigned int *left,
-                  unsigned int *right,
-                  unsigned int *top,
-                  unsigned int *bottom) {
-  long *extents;
-  Atom type;
-  int format;
-  unsigned long nitems, after;
-  unsigned char *data = NULL;
-  int result;
-  Window client_window = 0;
-
-  *left = 0;
-  *right = 0;
-  *top = 0;
-  *bottom = 0;
-
-  client_window = find_client_win(dpy, w->id);
-  if (!client_window) {
-    w->hidden_type = win_state_is_hidden( w->id) ? HIDDEN_YES : HIDDEN_NO;
-    return;
-  }
-
-  if(w->id != client_window){
-    // i3 in tabbed mode changes the _NET_WM_STATE attribute from
-    // _NET_WM_STATE_FOCUSED to _NET_WM_STATE_HIDDEN when switching tabs. Further, i3
-    // spans a "container" window around the client, while only the client has the
-    // _NET_WM_STATE attribute set. Thus, although fastcompmgr normally only listens to
-    // events of "container" windows, in this case, we also have to register for
-    // "Property" changes of the client window:
-    win_register_client_events(client_window);
-  }
-  w->hidden_type = win_state_is_hidden(client_window) ? HIDDEN_YES : HIDDEN_NO;
-
-  // FIXME: determine the active window on fastcompmgr startup and set opacity accordingly
-  // if(win_has_focus(client_window)){
-  //   fprintf(stderr, "YES, HAS FOCUS: 0x%lx\n", client_window);
-  // }
-
-  result = XGetWindowProperty(
-    dpy, client_window, atom_net_frame_extents,
-    0L, 4L, False, AnyPropertyType,
-    &type, &format, &nitems, &after,
-    (unsigned char **)&data);
-
-  if (result == Success) {
-    if (nitems == 4 && after == 0) {
-      extents = (long *)data;
-      *left =
-        (unsigned int)extents[0];
-      *right =
-        (unsigned int)extents[1];
-      *top =
-        (unsigned int)extents[2];
-      *bottom =
-        (unsigned int)extents[3];
-    }
-    XFree(data);
-  }
-}
-
-static Bool
-win_paint_needed(win* w, CompRect* ignore_reg){
-  // if invisible, ignore it
-    if (unlikely(w->a.x + w->a.width < 1 || w->a.y + w->a.height < 1
-        || w->a.x >= root_width || w->a.y >= root_height)) {
-      return False;
-    }
-
-    switch (w->hidden_type) {
-    case HIDDEN_UNKNOWN: {
-      fprintf(stderr, "fastcompmgr warning: hidden state still unknown in "
-                      "win_paint_needed: 0x%lx\n", w->id);
-      Window client_window = find_client_win(dpy, w->id);
-      if (!client_window) {
-        // We already tried to find a client on add_win - give up for now.
-        w->hidden_type = HIDDEN_IGNORE;
-        break;
-      }
-
-      win_register_client_events(client_window);
-      if(win_state_is_hidden(client_window)){
-        w->hidden_type = HIDDEN_YES;
-        return false;
-      } else {
-        w->hidden_type = HIDDEN_NO;
-      }
-      break;
-    }
-    case HIDDEN_YES: return false;
-    case HIDDEN_NO: break;
-    case HIDDEN_IGNORE: break;
-    }
-
-    // Unmapped, destroyed or translucent windows must not contribute to the ignore region.
-    // Same applies to override_redirect windows, which some screenshooter apps employ
-    // (s. e.g. xfce4-screenshooter
-    // screenshooter-capture.c::get_rectangle_screenshot_composited )
-    if (w->a.map_state != IsViewable || w->destroyed || w->opacity != OPAQUE ||
-        w->a.override_redirect){
-      return True;
-    }
-    CompRect w_rect = {.x1 = w->a.x, .y1 = w->a.y,
-                   .x2 = w->a.x + w->a.width, .y2 = w->a.y + w->a.height,
-                   .w = w->a.width , .h = w->a.height };
-    return rect_paint_needed(ignore_reg, &w_rect);
-}
-
-static void
-paint_all(Display *dpy, XserverRegion region) {
-  win *w;
-  win *t = 0;
-  Bool ignore_region_is_dirty = g_paint_ignore_region_is_dirty;
-  g_paint_ignore_region_is_dirty = False;
-
-#if MONITOR_REPAINT
-  root_buffer = root_picture;
-#else
-  if (unlikely(!root_buffer)) {
-    Pixmap rootPixmap = XCreatePixmap(
-      dpy, root, root_width, root_height,
-      DefaultDepth(dpy, g_screen));
-
-    root_buffer = XRenderCreatePicture(dpy, rootPixmap,
-      XRenderFindVisualFormat(dpy, DefaultVisual(dpy, g_screen)),
-      0, 0);
-
-    XFreePixmap(dpy, rootPixmap);
-  }
-#endif
-
-  XFixesSetPictureClipRegion(dpy, root_picture, 0, 0, region);
-
-#if MONITOR_REPAINT
-  XRenderComposite(
-    dpy, PictOpSrc, black_picture, None,
-    root_picture, 0, 0, 0, 0, 0, 0,
-    root_width, root_height);
-#endif
-
-#if DEBUG_REPAINT
-  printf("paint:");
-#endif
-
-  CompRect ignore_reg = {0};
-  for (w = list; w; w = w->next) {
-    // Don't do this here, otherwise we get artifacts after move.
-    // if (w->need_configure){
-    //   do_configure_win(dpy, w);
-    // }
-
-#if CAN_DO_USABLE
-    if (!w->usable) continue;
-#endif
-
-    /* never painted, ignore it */
-    if (likely(!w->damaged)) continue;
-
-    // Note that undamaged windows should not contribute to the ignore
-    // region. Otherwise VBoxManager makes other windows disappear during startup.
-    if(unlikely(ignore_region_is_dirty || clip_changed)){
-      // maybe_todo: pass only clipped rects, actually visible on screen.
-      // Now we may choose the ignore region from a big window which
-      // resides largely outside the screen.
-      w->paint_needed = win_paint_needed(w, &ignore_reg);
-    }
-    if(!w->paint_needed) continue;
-
-    if (!w->picture) {
-      XRenderPictureAttributes pa;
-      XRenderPictFormat *format;
-      Drawable draw = w->id;
-
-#if HAS_NAME_WINDOW_PIXMAP
-      if (has_name_pixmap && !w->pixmap) {
-        set_ignore(dpy, NextRequest(dpy));
-        w->pixmap = XCompositeNameWindowPixmap(dpy, w->id);
-      }
-      if (w->pixmap) draw = w->pixmap;
-#endif
-
-      format = XRenderFindVisualFormat(dpy, w->a.visual);
-      pa.subwindow_mode = IncludeInferiors;
-      w->picture = XRenderCreatePicture(
-        dpy, draw, format, CPSubwindowMode, &pa);
-    }
-
-#if DEBUG_REPAINT
-    printf(" 0x%x", w->id);
-#endif
-
-    if (clip_changed) {
-      if (w->border_size) {
-        set_ignore(dpy, NextRequest(dpy));
-        XFixesDestroyRegion(dpy, w->border_size);
-        w->border_size = None;
-      }
-      win_extents(dpy, w);
-    }
-
-    if (!w->border_size) {
-      w->border_size = border_size (dpy, w);
-    }
-
-    if (unlikely(!w->extents)) {
-      win_extents(dpy, w);
-    }
-
-    if (w->mode == WINDOW_SOLID && !HAS_FRAME_OPACITY(w)) {
-      int x, y, wid, hei;
-
-#if HAS_NAME_WINDOW_PIXMAP
-      x = w->a.x;
-      y = w->a.y;
-      wid = w->a.width + w->a.border_width * 2;
-      hei = w->a.height + w->a.border_width * 2;
-#else
-      x = w->a.x + w->a.border_width;
-      y = w->a.y + w->a.border_width;
-      wid = w->a.width;
-      hei = w->a.height;
-#endif
-
-      set_ignore(dpy, NextRequest(dpy));
-      XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, region);
-
-      set_ignore(dpy, NextRequest(dpy));
-      XFixesSubtractRegion(dpy, region, region, w->border_size);
-
-      XRenderComposite(
-        dpy, PictOpSrc, w->picture,
-        None, root_buffer, 0, 0, 0, 0,
-        x, y, wid, hei);
-    }
-
-    XFixesCopyRegion(dpy, w->border_clip, region);
-
-    w->prev_trans = t;
-    t = w;
-  }
-
-#if DEBUG_REPAINT
-  printf("\n");
-  fflush(stdout);
-#endif
-
-  XFixesSetPictureClipRegion(dpy,
-    root_buffer, 0, 0, region);
-  paint_root(dpy);
-
-  for (w = t; w; w = w->prev_trans) {
-    XFixesSetPictureClipRegion(dpy,
-      root_buffer, 0, 0, w->border_clip);
-
-    if(shadow_should_render(w->shadow_type)) {
-      XRenderComposite(
-        dpy, PictOpOver, cshadow_picture, w->shadow,
-        root_buffer, 0, 0, 0, 0,
-        w->a.x + w->shadow_dx, w->a.y + w->shadow_dy,
-        w->shadow_width, w->shadow_height);
-    }
-
-    if (w->opacity != OPAQUE && !w->alpha_pict) {
-      w->alpha_pict = solid_picture(
-        dpy, False, (double)w->opacity / OPAQUE, 0, 0, 0);
-    }
-    if (HAS_FRAME_OPACITY(w) && !w->alpha_border_pict) {
-      w->alpha_border_pict = solid_picture(
-        dpy, False, frame_opacity, 0, 0, 0);
-    }
-
-    if (w->mode != WINDOW_SOLID || HAS_FRAME_OPACITY(w)) {
-      int x, y, wid, hei;
-      // 2024-11-26: Without the next two lines, the Microsoft-Teams screen-share
-      // window has a broken frame instead of a shadow, with a "startup-frozen"
-      // picture. Inspired by xcompmgr's commit 5a7d139f (2012-08-11).
-      XFixesIntersectRegion(dpy, w->border_clip, w->border_clip, w->border_size);
-      XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, w->border_clip);
-
-#if HAS_NAME_WINDOW_PIXMAP
-      x = w->a.x;
-      y = w->a.y;
-      wid = w->a.width + w->a.border_width * 2;
-      hei = w->a.height + w->a.border_width * 2;
-#else
-      x = w->a.x + w->a.border_width;
-      y = w->a.y + w->a.border_width;
-      wid = w->a.width;
-      hei = w->a.height;
-#endif
-
-      set_ignore(dpy, NextRequest(dpy));
-
-      if (!HAS_FRAME_OPACITY(w)) {
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_pict,
-          root_buffer, 0, 0, 0, 0, x, y, wid, hei);
-      } else {
-        /* TODO - clean me */
-        unsigned int t = w->top_width;
-        unsigned int l = w->left_width;
-        unsigned int b = w->bottom_width;
-        unsigned int r = w->right_width;
-
-        /* top */
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_border_pict, root_buffer,
-          0, 0, 0, 0, x, y, wid, t);
-
-        /* left */
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_border_pict, root_buffer,
-          0, t, 0, t, x, y + t, l, hei - t);
-
-        /* bottom */
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_border_pict, root_buffer,
-          l, hei - b, l, hei - b, x + l, y + hei - b, wid - l - r, b);
-
-        /* right */
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_border_pict, root_buffer,
-          wid - r, t, wid - r, t, x + wid - r, y + t, r, hei - t);
-
-        /* body */
-        XRenderComposite(
-          dpy, PictOpOver, w->picture, w->alpha_pict, root_buffer,
-          l, t, l, t, x + l, y + t, wid - l - r, hei - t - b);
-      }
-    }
-  }
-
-#if ! MONITOR_REPAINT
-    XFixesSetPictureClipRegion(dpy, root_buffer, 0, 0, None);
-    XRenderComposite(
-      dpy, PictOpSrc, root_buffer, None,
-      root_picture, 0, 0, 0, 0,
-      0, 0, root_width, root_height);
-#endif // ! MONITOR_REPAINT
-}
-
-static void
-add_damage(Display *dpy, XserverRegion damage) {
-  if (all_damage_is_dirty) {
-    XFixesUnionRegion(dpy, all_damage, all_damage, damage);
-  } else {
-    XFixesCopyRegion(dpy, all_damage, damage);
-    all_damage_is_dirty = True;
-  }
-}
-
-
-static void
-add_damage_if_hidden_changed(Window window, bool is_reparent_event) {
-  win *w = find_win_any_parent(window);
-  if(unlikely(!w)){
-    return;
-  }
-  if(is_reparent_event){
-    win_register_client_events(window);
-  }
-  hiddentype hidden_type = win_state_is_hidden(window) ? HIDDEN_YES : HIDDEN_NO;
-  // _NET_WM_STATE may change without altering _NET_WM_STATE_HIDDEN, so
-  // check, if there's need for action.
-  if(w->hidden_type == hidden_type){
-    return;
-  }
-  w->hidden_type = hidden_type;
-  if(w->extents){
-    add_damage(dpy, w->extents);
-  }
-  clip_changed = True;
-  set_paint_ignore_region_dirty();
-}
-
-static void
-repair_win(Display *dpy, win *w) {
-  XserverRegion parts;
-
-  if (!w->damaged) {
-    parts = win_extents(dpy, w);
-    set_ignore(dpy, NextRequest(dpy));
-    XDamageSubtract(dpy, w->damage, None, None);
-  } else {
-    parts = g_xregion_tmp;
-    set_ignore(dpy, NextRequest(dpy));
-    XDamageSubtract(dpy, w->damage, None, parts);
-    XFixesTranslateRegion(dpy, parts,
-      w->a.x + w->a.border_width,
-      w->a.y + w->a.border_width);
-  }
-
-  add_damage(dpy, parts);
-  w->damaged = 1;
-}
-
-#if 0
-static const char*
-wintype_name(wintype type) {
-  const char *t;
-
-  switch (type) {
-    case WINTYPE_DESKTOP:
-      t = "desktop";
-      break;
-    case WINTYPE_DOCK:
-      t = "dock";
-      break;
-    case WINTYPE_TOOLBAR:
-      t = "toolbar";
-      break;
-    case WINTYPE_MENU:
-      t = "menu";
-      break;
-    case WINTYPE_UTILITY:
-      t = "utility";
-      break;
-    case WINTYPE_SPLASH:
-      t = "slash";
-      break;
-    case WINTYPE_DIALOG:
-      t = "dialog";
-      break;
-    case WINTYPE_NORMAL:
-      t = "normal";
-      break;
-    case WINTYPE_DROPDOWN_MENU:
-      t = "dropdown";
-      break;
-    case WINTYPE_POPUP_MENU:
-      t = "popup";
-      break;
-    case WINTYPE_TOOLTIP:
-      t = "tooltip";
-      break;
-    case WINTYPE_NOTIFY:
-      t = "notification";
-      break;
-    case WINTYPE_COMBO:
-      t = "combo";
-      break;
-    case WINTYPE_DND:
-      t = "dnd";
-      break;
-    default:
-      t = "unknown";
-      break;
-  }
-
-  return t;
-}
-#endif
-
-static wintype
-get_wintype_prop(Display * dpy, Window w) {
-  Atom actual;
-  int format;
-  unsigned long n, left, off;
-  unsigned char *data;
-
-  off = 0;
-
-  do {
-    set_ignore(dpy, NextRequest(dpy));
-
-    int result = XGetWindowProperty(
-      dpy, w, atom_win_type, off, 1L, False, XA_ATOM,
-      &actual, &format, &n, &left, &data);
-
-    if (unlikely(result != Success)) break;
-
-    if (likely(data != None)) {
-      int i;
-      for (i = 1; i < NUM_WINTYPES; ++i) {
-        Atom a;
-        memcpy(&a, data, sizeof(Atom));
-        if (a == win_type[i]) {
-          /* known type */
-          XFree((void *) data);
-          return (wintype)i;
-        }
-      }
-      XFree((void *) data);
-    }
-    ++off;
-  } while (left >= 4);
-
-  return WINTYPE_UNKNOWN;
-}
-
-static wintype
-determine_wintype(Display *dpy, Window w, Window top) {
-  Window root_return, parent_return;
-  Window *children = NULL;
-  unsigned int nchildren, i;
-  wintype type;
-
-  type = get_wintype_prop(dpy, w);
-  if (type != WINTYPE_UNKNOWN) return type;
-
-  set_ignore(dpy, NextRequest(dpy));
-  if (unlikely(!XQueryTree(dpy, w, &root_return, &parent_return,
-                  &children, &nchildren))) {
-    goto free_out;
-  }
-
-  for (i = 0; i < nchildren; i++) {
-    type = determine_wintype(dpy, children[i], top);
-    if (type != WINTYPE_UNKNOWN) goto free_out;
-  }
-
-  if (w != top) {
-    type = WINTYPE_UNKNOWN;
-  } else {
-    type = WINTYPE_NORMAL;
-  }
-
-free_out:
-  if (children) XFree((void *)children);
-  return type;
-}
-
-static unsigned int
-get_opacity_prop(Display *dpy, win *w, unsigned int def);
-
-static void
-handle_ConfigureNotify(Display *dpy, XConfigureEvent *ce);
-
-static void
-map_win(Display *dpy, Window id,
-        unsigned long sequence, Bool fade) {
-  win *w = find_win(id);
-
-  if (unlikely(!w)) return;
-
-  w->a.map_state = IsViewable;
-  w->window_type = determine_wintype(dpy, w->id, w->id);
-
-  if (! w->border_clip) {
-    w->border_clip = XFixesCreateRegion(dpy, 0, 0);
-  }
-
-#if 0
-  printf("window 0x%x type %s\n",
-    w->id, wintype_name(w->window_type));
-#endif
-
-  /* select before reading the property
-     so that no property changes are lost */
-  XSelectInput(dpy, id, PropertyChangeMask | FocusChangeMask);
-
-  // this causes problems for inactive transparency
-  //w->opacity = get_opacity_prop(dpy, w, OPAQUE);
-
-  determine_mode(dpy, w);
-
-#if CAN_DO_USABLE
-  w->damage_bounds.x = w->damage_bounds.y = 0;
-  w->damage_bounds.width = w->damage_bounds.height = 0;
-#endif
-  w->damaged = 0;
-  w->paint_needed = True;
-
-  if (fade && win_type_fade[w->window_type]) {
-    set_fade(
-      dpy, w, 0, get_opacity_percent(dpy, w),
-      fade_in_step, 0, True, True);
-  }
-
-  set_paint_ignore_region_dirty();
-
-  /* if any configure events happened while
-     the window was unmapped, then configure
-     the window to its correct place */
-  // if (w->need_configure) {
-  //   handle_ConfigureNotify(dpy, &w->queue_configure);
-  // }
-}
-
-static void
-finish_unmap_win(Display *dpy, win *w) {
-  w->damaged = 0;
-#if CAN_DO_USABLE
-  w->usable = False;
-#endif
-
-  if (w->extents != None) {
-    add_damage(dpy, w->extents);
-  }
-
-#if HAS_NAME_WINDOW_PIXMAP
-  if (w->pixmap) {
-    XFreePixmap(dpy, w->pixmap);
-    w->pixmap = None;
-  }
-#endif
-
-  if (w->picture) {
-    set_ignore(dpy, NextRequest(dpy));
-    XRenderFreePicture(dpy, w->picture);
-    w->picture = None;
-  }
-
-  if (w->border_size) {
-    set_ignore(dpy, NextRequest(dpy));
-      XFixesDestroyRegion(dpy, w->border_size);
-      w->border_size = None;
-  }
-
-  if (w->shadow) {
-    XRenderFreePicture(dpy, w->shadow);
-    w->shadow = None;
-  }
-
-  clip_changed = True;
-}
-
-#if HAS_NAME_WINDOW_PIXMAP
-static void
-unmap_callback(Display *dpy, win *w) {
-  finish_unmap_win(dpy, w);
-}
-#endif
-
-static void
-unmap_win(Display *dpy, Window id, Bool fade) {
-  win *w = find_win(id);
-
-  if (!w) return;
-
-    /* don't care about properties anymore */
-  set_ignore(dpy, NextRequest(dpy));
-  XSelectInput(dpy, w->id, 0);
-
-  w->a.map_state = IsUnmapped;
-  set_paint_ignore_region_dirty();
-
-
-#if HAS_NAME_WINDOW_PIXMAP
-  if (w->pixmap && fade && win_type_fade[w->window_type]) {
-    set_fade(dpy, w, w->opacity * 1.0 / OPAQUE, 0.0,
-             fade_out_step, unmap_callback, False, True);
-  } else
-#endif
-    finish_unmap_win(dpy, w);
-}
-
-static bool is_gtk_frame_extent(Display *dpy, Window w){
-  Atom type;
-  int format;
-  unsigned long nitems, after;
-  unsigned char *data = NULL;
-  int result;
-
-  result = XGetWindowProperty(dpy, w, atom_gtk_frame_extents, 0, LONG_MAX,
-    false, XA_CARDINAL, &type, &format, &nitems, &after, (unsigned char **)&data);
-  if (result == Success && data!=NULL) {
-    XFree((void *)data);
-    return nitems == 4 ;
-  }
-  return false;
-}
-
-/* Get the opacity prop from window
-   not found: default
-   otherwise the value
- */
-static unsigned int
-get_opacity_prop(Display *dpy, win *w, unsigned int def) {
-  Atom actual;
-  int format;
-  unsigned long n, left;
-
-  unsigned char *data;
-  int result = XGetWindowProperty(
-    dpy, w->id, atom_opacity, 0L, 1L, False,
-    XA_CARDINAL, &actual, &format, &n, &left, &data);
-
-  if (result == Success && data != NULL) {
-    unsigned int i;
-    memcpy(&i, data, sizeof(unsigned int));
-    XFree((void *)data);
-    return i;
-  }
-
-  return def;
-}
-
-/*
- * Get the opacity property from the window in a percent format
- * not found: default
- * otherwise: the value
-*/
-
-static double
-get_opacity_percent(Display *dpy, win *w) {
-  double def = win_type_opacity[w->window_type];
-  unsigned int opacity =
-    get_opacity_prop(dpy, w, (unsigned int)(OPAQUE * def));
-
-  return opacity * 1.0 / OPAQUE;
-}
-
-static void
-determine_mode(Display *dpy, win *w) {
-  int mode;
-  XRenderPictFormat *format;
-
-  /* if trans prop == -1 fall back on  previous tests*/
-
-  if (w->alpha_pict) {
-    XRenderFreePicture(dpy, w->alpha_pict);
-    w->alpha_pict = None;
-  }
-
-  if (w->alpha_border_pict) {
-    XRenderFreePicture(dpy, w->alpha_border_pict);
-    w->alpha_border_pict = None;
-  }
-
-  if (w->shadow_pict) {
-    XRenderFreePicture(dpy, w->shadow_pict);
-    w->shadow_pict = None;
-  }
-
-  if (w->a.c_class == InputOnly) {
-    format = 0;
-  } else {
-    format = XRenderFindVisualFormat(dpy, w->a.visual);
-  }
-
-  if (format && format->type == PictTypeDirect
-      && format->direct.alphaMask) {
-    mode = WINDOW_ARGB;
-  } else if (w->opacity != OPAQUE) {
-    mode = WINDOW_TRANS;
-  } else {
-    mode = WINDOW_SOLID;
-  }
-
-  w->mode = mode;
-
-  if (w->extents) {
-    add_damage(dpy, w->extents);
-  }
-}
-
-static void
-set_opacity(Display *dpy, win *w, unsigned long opacity) {
-  if (fade_trans) {
-    double old_opacity = (double)w->opacity / OPAQUE;
-    w->opacity = opacity;
-    set_fade(dpy, w, old_opacity,
-      (double)w->opacity / OPAQUE,
-      fade_out_step, 0, True, False);
-  } else {
-    w->opacity = opacity;
-    determine_mode(dpy, w);
-    if (w->shadow) {
-      // rebuild the shadow
-      XRenderFreePicture(dpy, w->shadow);
-      w->shadow = None;
-      win_extents(dpy, w);
-    }
-  }
-  set_paint_ignore_region_dirty();
-}
-
-
-static uint
-win_suggest_opacity(win* w, bool* is_userdefined){
-  uint default_op = (uint)(win_type_opacity[w->window_type]*OPAQUE);
-  uint actual_opacity = get_opacity_prop(g_dpy, w, default_op);
-  *is_userdefined = actual_opacity != default_op;
-  return actual_opacity;
-}
-
-
-static void
-add_win(Display *dpy, Window id, Window prev) {
-  win *nw = (win *)calloc(1, sizeof(win));
-  win **p;
-
-  if (unlikely(!nw)) return;
-
-  if (prev) {
-    for (p = &list; *p; p = &(*p)->next) {
-      if ((*p)->id == prev && !(*p)->destroyed)
-        break;
-    }
-  } else {
-    p = &list;
-  }
-
-  nw->id = id;
-  set_ignore(dpy, NextRequest(dpy));
-
-  if (unlikely(!XGetWindowAttributes(dpy, id, &nw->a))) {
-    free(nw);
-    return;
-  }
-
-#if HAS_NAME_WINDOW_PIXMAP
-  nw->pixmap = None;
-#endif
-  nw->picture = None;
-
-  if (nw->a.c_class == InputOnly) {
-    // we used calloc, so no need to set zeroes
-    // nw->damage_sequence = 0;
-    nw->damage = None;
-  } else {
-    nw->damage_sequence = NextRequest(dpy);
-    set_ignore(dpy, NextRequest(dpy));
-    nw->damage = XDamageCreate(dpy, id, XDamageReportNonEmpty);
-  }
-
-  nw->alpha_pict = None;
-  nw->alpha_border_pict = None;
-  nw->shadow_pict = None;
-  nw->border_size = None;
-  nw->extents = None;
-  nw->shadow = None;
-
-  // we used calloc, so no need to set zeroes
-  // nw->shadow_dx = 0;
-  // nw->shadow_dy = 0;
-  // nw->shadow_width = 0;
-  // nw->shadow_height = 0;
-  // nw->window_type = WINTYPE_UNKNOWN;
-  // nw->prev_trans = 0;
-  // nw->left_width = 0;
-  // nw->right_width = 0;
-  // nw->top_width = 0;
-  // nw->bottom_width = 0;
-  // nw->need_configure = False;
-  // nw->destroyed = False;
-  // nw->damaged = 0;
-// #if CAN_DO_USABLE
-  // nw->usable = False;
-// #endif
-
-  nw->opacity = OPAQUE;
-
-  nw->border_clip = None;
-  get_frame_extents(nw,
-    &nw->left_width, &nw->right_width,
-    &nw->top_width, &nw->bottom_width);
-
-  nw->next = *p;
-  *p = nw;
-
-  if (nw->a.map_state == IsViewable) {
-    nw->window_type = determine_wintype(dpy, id, id);
-    nw->opacity = win_suggest_opacity(nw, &nw->userdefined_opacity);
-    map_win(dpy, id, nw->damage_sequence - 1, True);
-  }
-}
-
-static void
-set_paint_ignore_region_dirty(void){
-  g_paint_ignore_region_is_dirty = True;
-}
-
-void
-restack_win(Display *dpy, win *w, Window new_above) {
-  Window old_above;
-
-  if (w->next) {
-    old_above = w->next->id;
-  } else {
-    old_above = None;
-  }
-
-  if (old_above != new_above) {
-    win **prev;
-
-    /* unhook */
-    for (prev = &list; *prev; prev = &(*prev)->next) {
-      if ((*prev) == w) break;
-    }
-
-    *prev = w->next;
-
-    /* rehook */
-    for (prev = &list; *prev; prev = &(*prev)->next) {
-      if ((*prev)->id == new_above && !(*prev)->destroyed)
-        break;
-    }
-
-    w->next = *prev;
-    *prev = w;
-  }
-}
-
-static void
-do_configure_win(Display *dpy, win* w){
-  XConfigureEvent* ce = &w->queue_configure;
-
-  w->need_configure = False;
-  w->a.x = ce->x;
-  w->a.y = ce->y;
-  if (w->configure_size_changed) {
-
-#if HAS_NAME_WINDOW_PIXMAP
-    if (w->pixmap) {
-      XFreePixmap(dpy, w->pixmap);
-      w->pixmap = None;
-      if (w->picture) {
-        XRenderFreePicture(dpy, w->picture);
-        w->picture = None;
-      }
-    }
-#endif
-
-    if (w->shadow) {
-      XRenderFreePicture(dpy, w->shadow);
-      w->shadow = None;
-    }
-  }
-
-  w->a.width = ce->width;
-  w->a.height = ce->height;
-  w->a.border_width = ce->border_width;
-
-  if (w->a.map_state != IsUnmapped
-#if CAN_DO_USABLE
-    && w->usable
-#endif
-      ) {
-    // both, the old and nw window position/size are damaged.
-    if (likely(w->extents != None)) {
-      add_damage(dpy, w->extents);
-    }
-    add_damage(dpy, win_extents(dpy, w));
-  }
-
-  clip_changed = True;
-  w->a.override_redirect = ce->override_redirect;
-  w->configure_size_changed = false;
-  set_paint_ignore_region_dirty();
-}
-
-Bool g_configure_needed = False;
-
-static void
-handle_ConfigureNotify(Display *dpy, XConfigureEvent *ce) {
-  win *w = find_win(ce->window);
-
-  if (unlikely(!w)) {
-    if (ce->window == root) {
-      if (root_buffer) {
-        XRenderFreePicture(dpy, root_buffer);
-        root_buffer = None;
-      }
-      root_width = ce->width;
-      root_height = ce->height;
-    }
-    return;
-  }
-  // save the configure event for later. While on the one hand, we're only
-  // interested in the final position and size (after timeout), a change in size
-  // invalidates the pixmap, so remember any resize event.
-  g_configure_needed = True;
-  w->need_configure = True;
-  if (w->a.width != ce->width || w->a.height != ce->height) {
-    w->configure_size_changed = true;
-  }
-
-  w->queue_configure = *ce;
-
-  // w->a.override_redirect = ce->override_redirect;
-  restack_win(dpy, w, ce->above);
-}
-
-static void
-circulate_win(Display *dpy, XCirculateEvent *ce) {
-  win *w = find_win(ce->window);
-  Window new_above;
-
-  if (!w) return;
-
-  if (ce->place == PlaceOnTop) {
-    new_above = list->id;
-  } else {
-    new_above = None;
-  }
-
-  restack_win(dpy, w, new_above);
-  clip_changed = True;
+    if (system(bg) < 0) {}
 }
 
-static void
-finish_destroy_win(Display *dpy, Window id) {
-  win **prev, *w;
-
-  for (prev = &list; (w = *prev); prev = &w->next) {
-    if (w->id == id && w->destroyed) {
-      finish_unmap_win(dpy, w);
-      *prev = w->next;
-
-      if (w->alpha_pict) {
-        XRenderFreePicture(dpy, w->alpha_pict);
-        w->alpha_pict = None;
-      }
-
-      if (w->alpha_border_pict) {
-        XRenderFreePicture(dpy, w->alpha_border_pict);
-        w->alpha_border_pict = None;
-      }
-
-      if (w->shadow_pict) {
-        XRenderFreePicture(dpy, w->shadow_pict);
-        w->shadow_pict = None;
-      }
-
-      /* fix leak, from freedesktop repo */
-      if (w->shadow) {
-        XRenderFreePicture (dpy, w->shadow);
-        w->shadow = None;
-      }
-
-      if (w->damage != None) {
-        set_ignore(dpy, NextRequest(dpy));
-        XDamageDestroy(dpy, w->damage);
-        w->damage = None;
-      }
-
-      cleanup_fade(dpy, w);
-
-      if (w->border_clip) {
-        XFixesDestroyRegion(dpy, w->border_clip);
-        w->border_clip = None;
-      }
-      if(w->extents){
-        XFixesDestroyRegion(dpy, w->extents);
-        w->extents = None;
-      }
-      free(w);
-      break;
-    }
-  }
-}
-
-#if HAS_NAME_WINDOW_PIXMAP
-static void
-destroy_callback(Display *dpy, win *w) {
-  finish_destroy_win(dpy, w->id);
-}
-#endif
-
-static void
-destroy_win(Display *dpy, Window id, Bool fade) {
-  win *w = find_win(id);
-
-  if (w) w->destroyed = True;
-
-  set_paint_ignore_region_dirty();
-
-#if HAS_NAME_WINDOW_PIXMAP
-  if (w && w->pixmap && fade && win_type_fade[w->window_type]) {
-    set_fade(dpy, w, w->opacity * 1.0 / OPAQUE,
-      0.0, fade_out_step, destroy_callback,
-      False, True);
-  } else
-#endif
-  {
-    finish_destroy_win(dpy, id);
-  }
-}
-
-#if 0
-static void
-dump_win(win *w) {
-  printf("\t%08lx: %d x %d + %d + %d(%d)\n", w->id,
-    w->a.width, w->a.height,
-    w->a.x, w->a.y, w->a.border_width);
-}
-
-
-static void
-dump_wins(void) {
-  win *w;
-
-  printf("windows:\n");
-  for (w = list; w; w = w->next) {
-    dump_win(w);
-  }
-}
-#endif
-
-static void
-damage_win(Display *dpy, XDamageNotifyEvent *de) {
-  win *w = find_win(de->drawable);
-
-  if (unlikely(!w)) return;
-
-#if CAN_DO_USABLE
-  if (!w->usable) {
-    if (w->damage_bounds.width == 0 || w->damage_bounds.height == 0) {
-      w->damage_bounds = de->area;
-    } else {
-      if (de->area.x < w->damage_bounds.x) {
-        w->damage_bounds.width += (w->damage_bounds.x - de->area.x);
-        w->damage_bounds.x = de->area.x;
-      }
-      if (de->area.y < w->damage_bounds.y) {
-        w->damage_bounds.height += (w->damage_bounds.y - de->area.y);
-        w->damage_bounds.y = de->area.y;
-      }
-      if (de->area.x + de->area.width
-          > w->damage_bounds.x + w->damage_bounds.width) {
-        w->damage_bounds.width =
-          de->area.x + de->area.width - w->damage_bounds.x;
-      }
-      if (de->area.y + de->area.height
-          > w->damage_bounds.y + w->damage_bounds.height) {
-        w->damage_bounds.height =
-          de->area.y + de->area.height - w->damage_bounds.y;
-      }
-    }
-
-#if 0
-    printf("unusable damage %d, %d: %d x %d bounds %d, %d: %d x %d\n",
-      de->area.x,
-      de->area.y,
-      de->area.width,
-      de->area.height,
-      w->damage_bounds.x,
-      w->damage_bounds.y,
-      w->damage_bounds.width,
-      w->damage_bounds.height);
-#endif
-
-    if (w->damage_bounds.x <= 0
-        && w->damage_bounds.y <= 0
-        && w->a.width <= w->damage_bounds.x + w->damage_bounds.width
-        && w->a.height <= w->damage_bounds.y + w->damage_bounds.height) {
-      clip_changed = True;
-      if (win_type_fade[w->window_type]) {
-        set_fade(dpy, w, 0, get_opacity_percent(dpy, w),
-                 fade_in_step, 0, True, True);
-      }
-      w->usable = True;
-    }
-  }
-
-  if (w->usable)
-#endif
-    repair_win(dpy, w);
-}
-
-static int
-error(Display *dpy, XErrorEvent *ev) {
-  int o;
-  const char *name = "Unknown";
-
-  if (should_ignore(dpy, ev->serial)) {
-    return 0;
-  }
-
-  if (ev->request_code == composite_opcode
-      && ev->minor_code == X_CompositeRedirectSubwindows) {
-    fprintf(stderr, "Another composite manager is already running\n");
-    exit(1);
-  }
-
-  o = ev->error_code - xfixes_error;
-  switch (o) {
-    case BadRegion:
-      name = "BadRegion";
-      break;
-    default:
-      break;
-  }
-
-  o = ev->error_code - damage_error;
-  switch (o) {
-    case BadDamage:
-      name = "BadDamage";
-      break;
-    default:
-      break;
-  }
-
-  o = ev->error_code - render_error;
-  switch (o) {
-    case BadPictFormat:
-      name ="BadPictFormat";
-      break;
-    case BadPicture:
-      name ="BadPicture";
-      break;
-    case BadPictOp:
-      name ="BadPictOp";
-      break;
-    case BadGlyphSet:
-      name ="BadGlyphSet";
-      break;
-    case BadGlyph:
-      name ="BadGlyph";
-      break;
-    default:
-      break;
-  }
-
-  fprintf(stderr, "error %d (%s) request %d minor %d serial %lu\n",
-      ev->error_code, name, ev->request_code,
-      ev->minor_code, ev->serial);
-
-/*  abort();      this is just annoying to most people */
-  return 0;
-}
-
-static void
-expose_root(Display *dpy, Window root, XRectangle *rects, int nrects) {
-  XFixesSetRegion(dpy, g_xregion_tmp, rects, nrects);
-  add_damage(dpy, g_xregion_tmp);
-}
-
-#if DEBUG_EVENTS
-static int
-ev_serial(XEvent *ev) {
-  if ((ev->type & 0x7f) != KeymapNotify) {
-    return ev->xany.serial;
-  }
-  return NextRequest(ev->xany.display);
-}
-
-static char *
-ev_name(XEvent *ev) {
-  static char buf[128];
-  // what?? switch (ev->type & 0x7f) {
-  switch (ev->type) {
-    case FocusIn:
-      return "FocusIn";
-    case FocusOut:
-      return "FocusOut";
-    case CreateNotify:
-      return "CreateNotify";
-    case ConfigureNotify:
-      return "ConfigureNotify";
-    case DestroyNotify:
-      return "DestroyNotify";
-    case Expose:
-      return "Expose";
-    case MapNotify:
-      return "Map";
-    case UnmapNotify:
-      return "Unmap";
-    case ReparentNotify:
-      return "Reparent";
-    case CirculateNotify:
-      return "Circulate";
-    case PropertyNotify:
-      return "PropertyNotify";
-    default:
-      if (ev->type == damage_event + XDamageNotify) {
-        return "Damage";
-      }
-      sprintf(buf, "Event %d", ev->type);
-      return buf;
-  }
-}
-
-static Window
-ev_window(XEvent *ev) {
-  switch (ev->type) {
-    case Expose:
-      return ev->xexpose.window;
-    case MapNotify:
-      return ev->xmap.window;
-    case UnmapNotify:
-      return ev->xunmap.window;
-    case ReparentNotify:
-      return ev->xreparent.window;
-    case CirculateNotify:
-      return ev->xcirculate.window;
-    default:
-      if (ev->type == damage_event + XDamageNotify) {
-        return ((XDamageNotifyEvent *)ev)->drawable;
-      }
-      return 0;
-  }
+static void send_kbd_enter(Client *c) {
+    wl_resource *kr = get_kbd(c);
+    if (!c || !c->surface || !kr) return;
+    wl_array keys; wl_array_init(&keys);
+    wl_keyboard_send_enter(kr, wl_display_next_serial(g_comp.display), c->surface, &keys);
+    wl_array_release(&keys);
 }
-#endif
-
-void
-usage(char *program, int exitcode) {
-  fprintf(stderr, "%s v0.6.1\n", program);
-  fprintf(stderr, "usage: %s [options]\n", program);
-
-  fprintf(stderr,
-      R"SOMERANDOMTEXT(Options
-    -d display
-    Which display should be managed
-    -r radius
-    The blur radius for shadows. (default 12)
-    -o opacity
-    The translucency for shadows. (default .75)
-    -l left-offset
-    The left offset for shadows. (default -15)
-    -t top-offset
-    The top offset for shadows. (default -15)
-    -I fade-in-step
-    Opacity change between steps while fading in. (default 0.028)
-    -O fade-out-step
-    Opacity change between steps while fading out. (default 0.03)
-    -D fade-delta-time
-    The time between steps in a fade in milliseconds. (default 10)
-    -m opacity
-    The opacity for menus. (default 1.0)
-    -c
-    Enabled client-side shadows on windows.
-    -C
-    Avoid drawing shadows on dock/panel windows.
-    -f
-    Fade windows in/out when opening/closing.
-    -F
-    Fade windows during opacity changes.
-    -i opacity
-    Opacity of inactive windows. (0.1 - 1.0)
-    -e opacity
-    Opacity of window titlebars and borders. (0.1 - 1.0)
-    -S
-    Enable synchronous operation (for debugging).
-    --shadow-red value
-    Red color value of shadow (0.0 - 1.0, defaults to 0).
-    --shadow-green value
-    Green color value of shadow (0.0 - 1.0, defaults to 0).
-    --shadow-blue value
-    Blue color value of shadow (0.0 - 1.0, defaults to 0).)SOMERANDOMTEXT"
-  );
-  fprintf(stderr, "\n");
-
-  exit(exitcode);
-}
-
-static Bool
-register_cm (Display *dpy)
-{
-  Window w;
-  Atom a;
-  static char net_wm_cm[] = "_NET_WM_CM_Sxx";
-
-  snprintf (net_wm_cm, sizeof (net_wm_cm), "_NET_WM_CM_S%d", g_screen);
-  a = XInternAtom (dpy, net_wm_cm, False);
-  w = XGetSelectionOwner (dpy, a);
-  if (w != None) {
-    XTextProperty tp;
-    char **strs;
-    int count;
-    Atom winNameAtom = XInternAtom (dpy, "_NET_WM_NAME", False);
-
-    if (!XGetTextProperty (dpy, w, &tp, winNameAtom) &&
-        !XGetTextProperty (dpy, w, &tp, XA_WM_NAME))
-    {
-      fprintf (stderr,
-         "Another composite manager is already running (0x%lx)\n",
-         (unsigned long) w);
-      return False;
-    }
-    if (XmbTextPropertyToTextList (dpy, &tp, &strs, &count) == Success)
-    {
-      fprintf (stderr,
-         "Another composite manager is already running (%s)\n", strs[0]);
-      XFreeStringList (strs);
-    }
-    XFree (tp.value);
-    return False;
-  }
-
-  w = XCreateSimpleWindow (dpy, RootWindow (dpy, g_screen), 0, 0, 1, 1, 0, None,
-          None);
-
-  Xutf8SetWMProperties (dpy, w, "fastcompmgr", "fastcompmgr", NULL, 0, NULL, NULL,
-      NULL);
-
-  XSetSelectionOwner (dpy, a, w, 0);
-  return True;
-}
-
-static void run_configures(Display *dpy){
-  win *w;
-  for (w = list; w; w = w->next) {
-    if (w->need_configure && !w->destroyed){
-      do_configure_win(dpy, w);
-    }
-  }
-}
-
-static void
-do_paint(Display *dpy){
-   paint_all(dpy, all_damage);
-   XSync(dpy, False);
-   all_damage_is_dirty = False;
-   clip_changed = False;
-}
-
-static Bool configure_timer_started = False;
-static int configure_time = 0;
 
-/// When a window is moved, or resized, a lot of ConfigureNotify events
-/// occur. However, painting and Xsyncing of complex windows, e.g.
-/// web-browser contents, may introduce a considerable lag. Therefore, for each
-/// window, we cache the "latest" configure event and paint the events after
-/// some timeout. On the other hand, we want to handle other events, especially
-/// damage events, as fast as possible, so we do not timeout in this case.
-static void
-check_paint(Display *dpy){
-  if(unlikely(g_configure_needed)){
-    const int EVERY_MILISEC = 2;
-    if(!configure_timer_started){
-      // Not strictly necessary to paint now, but until we run, the
-      // configured window has already been moving/resizing for a (short)
-      // while, so give early feedback to the user.
-      run_configures(dpy);
-      do_paint(dpy);
-      configure_timer_started = True;
-      configure_time = get_time_in_milliseconds() + EVERY_MILISEC;
-    } else {
-      int delta;
-      delta = get_time_in_milliseconds() - configure_time;
-      if (delta < EVERY_MILISEC){
+static void focus_client(Client *c) {
+    if (g_comp.focused == c) {
+        if (c) send_kbd_enter(c);
         return;
-      }
-      g_configure_needed = False;
-      configure_timer_started = False;
-      run_configures(dpy);
-      do_paint(dpy);
     }
-  } else {
-    if(likely(all_damage_is_dirty)) {
-      do_paint(dpy);
+    if (g_comp.focused && g_comp.focused->surface) {
+        wl_resource *old_kr = get_kbd(g_comp.focused);
+        if (old_kr) wl_keyboard_send_leave(old_kr, wl_display_next_serial(g_comp.display), g_comp.focused->surface);
     }
-  }
+    g_comp.focused = c;
+    if (!c) return;
+    Client *root = c->parent ? c->parent : c;
+    bool is_desk = (root->title.find("Desktop") != std::string::npos);
+    auto it = std::find(g_comp.clients.begin(), g_comp.clients.end(), root);
+    if (it != g_comp.clients.end()) {
+        g_comp.clients.erase(it);
+        if (is_desk) g_comp.clients.insert(g_comp.clients.begin(), root);
+        else g_comp.clients.push_back(root);
+    }
+    send_kbd_enter(c);
 }
 
-
-int
-main(int argc, char **argv) {
-  const static struct option longopt[] = {
-    { "shadow-red", required_argument, NULL, 0 },
-    { "shadow-green", required_argument, NULL, 0 },
-    { "shadow-blue", required_argument, NULL, 0 },
-    { "help", no_argument, NULL, 0 },
-    { 0, 0, 0, 0 },
-  };
-
-  XEvent ev;
-  Window root_return, parent_return;
-  Window *children;
-  unsigned int nchildren;
-  int i;
-  XRectangle *expose_rects = 0;
-  int size_expose = 0;
-  int n_expose = 0;
-  struct pollfd ufd;
-  int p;
-  int composite_major, composite_minor;
-  double shadow_red = 0.0;
-  double shadow_green = 0.0;
-  double shadow_blue = 0.0;
-  char *display = 0;
-  int o;
-  int longopt_idx;
-  Bool no_dock_shadow = False;
-  if(!event_init()){
-    exit(1);
-  }
-
-  for (i = 0; i < NUM_WINTYPES; ++i) {
-    win_type_fade[i] = False;
-    win_type_shadow[i] = False;
-    win_type_opacity[i] = 1.0;
-  }
-
-  while ((o = getopt_long(argc, argv, "D:I:O:d:r:o:m:l:t:i:e:schnfFCaS",
-                          longopt, &longopt_idx)) != -1) {
-    switch (o) {
-       // Long options
-      case 0:
-        switch (longopt_idx) {
-          case 0: shadow_red = normalize_d(atof(optarg)); break;
-          case 1: shadow_green = normalize_d(atof(optarg)); break;
-          case 2: shadow_blue = normalize_d(atof(optarg)); break;
-          case 3: usage(argv[0], 0); break;
-          default:
-            fprintf(stderr, "Bug, unhandeled longopt_idx %d\n", longopt_idx);
-            exit(2);
-        }
-        break;
-      // Short options
-      case 'd':
-        display = optarg;
-        break;
-      case 'D':
-        fade_delta = atoi(optarg);
-        if (fade_delta < 1) {
-          fade_delta = 10;
-        }
-        break;
-      case 'I':
-        fade_in_step = atof(optarg);
-        if (fade_in_step <= 0) {
-          fade_in_step = 0.01;
-        }
-        break;
-      case 'O':
-        fade_out_step = atof(optarg);
-        if (fade_out_step <= 0) {
-          fade_out_step = 0.01;
-        }
-        break;
-      case 'c':
-        for (i = 1; i < NUM_WINTYPES; ++i) {
-          win_type_shadow[i] = True;
-        }
-        win_type_shadow[WINTYPE_DESKTOP] = False;
-        break;
-      case 'h': usage(argv[0], 0); break;
-      case 'C':
-        no_dock_shadow = True;
-        break;
-      case 'm':
-        win_type_opacity[WINTYPE_DROPDOWN_MENU] = atof(optarg);
-        win_type_opacity[WINTYPE_POPUP_MENU] = atof(optarg);
-        break;
-      case 'f':
-        for (i = 1; i < NUM_WINTYPES; ++i) {
-          win_type_fade[i] = True;
-        }
-        break;
-      case 'F':
-        fade_trans = True;
-        break;
-      case 'S':
-        synchronize = True;
-        break;
-      case 'r':
-        shadow_radius = atoi(optarg);
-        break;
-      case 'o':
-        shadow_opacity = atof(optarg);
-        break;
-      case 'l':
-        shadow_offset_x = atoi(optarg);
-        break;
-      case 't':
-        shadow_offset_y = atoi(optarg);
-        break;
-      case 'i':
-        inactive_opacity = (double)atof(optarg);
-        break;
-      case 'e':
-        frame_opacity = (double)atof(optarg);
-        break;
-      case 'n':
-      case 'a':
-      case 's':
-        fprintf(stderr, "Warning: "
-          "-n, -a, and -s have been removed.\n");
-        break;
-      default:
-        usage(argv[0], 1);
-        break;
+static void toggle_maximize(Client *c) {
+    if (!c || !c->xdg_toplevel) return;
+    int sw = 1920, sh = 1080;
+    SDL_GetWindowSize(g_comp.win, &sw, &sh);
+    struct wl_array st; wl_array_init(&st);
+    uint32_t *act = (uint32_t *)wl_array_add(&st, sizeof(uint32_t));
+    if (act) *act = XDG_TOPLEVEL_STATE_ACTIVATED;
+    if (!c->maximized) {
+        c->saved_x = c->x; c->saved_y = c->y; c->saved_w = c->w; c->saved_h = c->h;
+        c->x = DESKBAR_W;
+        c->y = c->decorated ? TITLE_H : 0;
+        uint32_t *mx = (uint32_t *)wl_array_add(&st, sizeof(uint32_t));
+        if (mx) *mx = XDG_TOPLEVEL_STATE_MAXIMIZED;
+        xdg_toplevel_send_configure(c->xdg_toplevel, sw - DESKBAR_W, sh - c->y, &st);
+        c->maximized = true;
+    } else {
+        c->x = c->saved_x; c->y = c->saved_y;
+        xdg_toplevel_send_configure(c->xdg_toplevel, c->saved_w > 100 ? c->saved_w : 960, c->saved_h > 100 ? c->saved_h : 640, &st);
+        c->maximized = false;
     }
-  }
+    wl_array_release(&st);
+    if (c->xdg_surface) xdg_surface_send_configure(c->xdg_surface, wl_display_next_serial(g_comp.display));
+}
+static uint32_t sdl_to_evdev(SDL_Scancode sc) {
+    static uint32_t map[SDL_NUM_SCANCODES];
+    static bool init = false;
+    if (!init) {
+        init = true;
+        map[SDL_SCANCODE_ESCAPE]=KEY_ESC; map[SDL_SCANCODE_1]=KEY_1; map[SDL_SCANCODE_2]=KEY_2; map[SDL_SCANCODE_3]=KEY_3;
+        map[SDL_SCANCODE_4]=KEY_4; map[SDL_SCANCODE_5]=KEY_5; map[SDL_SCANCODE_6]=KEY_6; map[SDL_SCANCODE_7]=KEY_7;
+        map[SDL_SCANCODE_8]=KEY_8; map[SDL_SCANCODE_9]=KEY_9; map[SDL_SCANCODE_0]=KEY_0; map[SDL_SCANCODE_MINUS]=KEY_MINUS;
+        map[SDL_SCANCODE_EQUALS]=KEY_EQUAL; map[SDL_SCANCODE_BACKSPACE]=KEY_BACKSPACE; map[SDL_SCANCODE_TAB]=KEY_TAB;
+        map[SDL_SCANCODE_Q]=KEY_Q; map[SDL_SCANCODE_W]=KEY_W; map[SDL_SCANCODE_E]=KEY_E; map[SDL_SCANCODE_R]=KEY_R;
+        map[SDL_SCANCODE_T]=KEY_T; map[SDL_SCANCODE_Y]=KEY_Y; map[SDL_SCANCODE_U]=KEY_U; map[SDL_SCANCODE_I]=KEY_I;
+        map[SDL_SCANCODE_O]=KEY_O; map[SDL_SCANCODE_P]=KEY_P; map[SDL_SCANCODE_LEFTBRACKET]=KEY_LEFTBRACE;
+        map[SDL_SCANCODE_RIGHTBRACKET]=KEY_RIGHTBRACE; map[SDL_SCANCODE_RETURN]=KEY_ENTER; map[SDL_SCANCODE_LCTRL]=KEY_LEFTCTRL;
+        map[SDL_SCANCODE_A]=KEY_A; map[SDL_SCANCODE_S]=KEY_S; map[SDL_SCANCODE_D]=KEY_D; map[SDL_SCANCODE_F]=KEY_F;
+        map[SDL_SCANCODE_G]=KEY_G; map[SDL_SCANCODE_H]=KEY_H; map[SDL_SCANCODE_J]=KEY_J; map[SDL_SCANCODE_K]=KEY_K;
+        map[SDL_SCANCODE_L]=KEY_L; map[SDL_SCANCODE_SEMICOLON]=KEY_SEMICOLON; map[SDL_SCANCODE_APOSTROPHE]=KEY_APOSTROPHE;
+        map[SDL_SCANCODE_GRAVE]=KEY_GRAVE; map[SDL_SCANCODE_LSHIFT]=KEY_LEFTSHIFT; map[SDL_SCANCODE_BACKSLASH]=KEY_BACKSLASH;
+        map[SDL_SCANCODE_Z]=KEY_Z; map[SDL_SCANCODE_X]=KEY_X; map[SDL_SCANCODE_C]=KEY_C; map[SDL_SCANCODE_V]=KEY_V;
+        map[SDL_SCANCODE_B]=KEY_B; map[SDL_SCANCODE_N]=KEY_N; map[SDL_SCANCODE_M]=KEY_M; map[SDL_SCANCODE_COMMA]=KEY_COMMA;
+        map[SDL_SCANCODE_PERIOD]=KEY_DOT; map[SDL_SCANCODE_SLASH]=KEY_SLASH; map[SDL_SCANCODE_RSHIFT]=KEY_RIGHTSHIFT;
+        map[SDL_SCANCODE_LALT]=KEY_LEFTALT; map[SDL_SCANCODE_SPACE]=KEY_SPACE; map[SDL_SCANCODE_CAPSLOCK]=KEY_CAPSLOCK;
+        map[SDL_SCANCODE_F1]=KEY_F1; map[SDL_SCANCODE_F2]=KEY_F2; map[SDL_SCANCODE_F3]=KEY_F3; map[SDL_SCANCODE_F4]=KEY_F4;
+        map[SDL_SCANCODE_F5]=KEY_F5; map[SDL_SCANCODE_F6]=KEY_F6; map[SDL_SCANCODE_F7]=KEY_F7; map[SDL_SCANCODE_F8]=KEY_F8;
+        map[SDL_SCANCODE_F9]=KEY_F9; map[SDL_SCANCODE_F10]=KEY_F10; map[SDL_SCANCODE_F11]=KEY_F11; map[SDL_SCANCODE_F12]=KEY_F12;
+        map[SDL_SCANCODE_RCTRL]=KEY_RIGHTCTRL; map[SDL_SCANCODE_RALT]=KEY_RIGHTALT; map[SDL_SCANCODE_HOME]=KEY_HOME;
+        map[SDL_SCANCODE_UP]=KEY_UP; map[SDL_SCANCODE_PAGEUP]=KEY_PAGEUP; map[SDL_SCANCODE_LEFT]=KEY_LEFT;
+        map[SDL_SCANCODE_RIGHT]=KEY_RIGHT; map[SDL_SCANCODE_END]=KEY_END; map[SDL_SCANCODE_DOWN]=KEY_DOWN;
+        map[SDL_SCANCODE_PAGEDOWN]=KEY_PAGEDOWN; map[SDL_SCANCODE_INSERT]=KEY_INSERT; map[SDL_SCANCODE_DELETE]=KEY_DELETE;
+        map[SDL_SCANCODE_LGUI]=KEY_LEFTMETA; map[SDL_SCANCODE_RGUI]=KEY_RIGHTMETA;
+    }
+    return (sc >= 0 && sc < SDL_NUM_SCANCODES) ? map[sc] : 0;
+}
 
-  if (no_dock_shadow) {
-    win_type_shadow[WINTYPE_DOCK] = False;
-  }
+static void send_keymap(wl_resource *kr) {
+    struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_keymap *km = xkb_keymap_new_from_names(ctx, nullptr, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    char *str = xkb_keymap_get_as_string(km, XKB_KEYMAP_FORMAT_TEXT_V1);
+    size_t len = strlen(str) + 1;
+    int fd = memfd_create("ysw-keymap", MFD_CLOEXEC);
+    if (fd >= 0 && ftruncate(fd, len) == 0) {
+        void *p = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED) { memcpy(p, str, len); munmap(p, len); }
+        wl_keyboard_send_keymap(kr, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, len);
+        close(fd);
+    }
+    free(str); xkb_keymap_unref(km); xkb_context_unref(ctx);
+}
 
-  dpy = XOpenDisplay(display);
-  if (!dpy) {
-    fprintf(stderr, "Can't open display\n");
-    exit(1);
-  }
-  g_dpy = dpy;
+static void noop_void(wl_client *, wl_resource *) {}
+static void noop_reg(wl_client *, wl_resource *, wl_resource *) {}
+static void noop_int(wl_client *, wl_resource *, int32_t) {}
+static void noop_rect(wl_client *, wl_resource *, int32_t, int32_t, int32_t, int32_t) {}
+static void noop_size(wl_client *, wl_resource *, int32_t, int32_t) {}
+static void noop_menu(wl_client *, wl_resource *, wl_resource *, uint32_t, int32_t, int32_t) {}
+static void destroy_res(wl_client *, wl_resource *r) { wl_resource_destroy(r); }
 
-  XSetErrorHandler(error);
-  if (synchronize) {
-    XSynchronize(dpy, 1);
-  }
-
-  g_screen = DefaultScreen(dpy);
-  root = RootWindow(dpy, g_screen);
-
-  if (!XRenderQueryExtension(dpy, &render_event, &render_error)) {
-    fprintf(stderr, "No render extension\n");
-    exit(1);
-  }
-
-  if (!XQueryExtension(dpy, COMPOSITE_NAME, &composite_opcode,
-                       &composite_event, &composite_error)) {
-    fprintf(stderr, "No composite extension\n");
-    exit(1);
-  }
-
-  XCompositeQueryVersion(dpy, &composite_major, &composite_minor);
-
-#if HAS_NAME_WINDOW_PIXMAP
-  if (composite_major > 0 || composite_minor >= 2) {
-    has_name_pixmap = True;
-  }
-#endif
-
-  if (!XDamageQueryExtension(dpy, &damage_event, &damage_error)) {
-    fprintf(stderr, "No damage extension\n");
-    exit(1);
-  }
-
-  if (!XFixesQueryExtension(dpy, &xfixes_event, &xfixes_error)) {
-    fprintf(stderr, "No XFixes extension\n");
-    exit(1);
-  }
-
-  if(! register_cm(dpy))
-    exit(1);
-
-  /* get atoms */
-  atom_opacity = XInternAtom(dpy,
-    "_NET_WM_WINDOW_OPACITY", False);
-  atom_win_type = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE", False);
-  atom_pixmap = XInternAtom(dpy,
-    "PIXMAP", False);
-  atom_wm_state = XInternAtom(dpy,
-    "WM_STATE", False);
-  atom_net_frame_extents = XInternAtom(dpy,
-    "_NET_FRAME_EXTENTS", False);
-  atom_gtk_frame_extents = XInternAtom(dpy,
-    "_GTK_FRAME_EXTENTS", False);
-  atom_net_wm_state = XInternAtom(dpy,
-    "_NET_WM_STATE", False);
-  atom_net_wm_state_hidden = XInternAtom (dpy,
-    "_NET_WM_STATE_HIDDEN", False);
-  atom_net_wm_state_focused = XInternAtom (dpy,
-    "_NET_WM_STATE_FOCUSED", False);
-  atom_net_active_window = XInternAtom (dpy,
-    "_NET_ACTIVE_WINDOW", False);
-  win_type[WINTYPE_DESKTOP] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_DESKTOP", False);
-  win_type[WINTYPE_DOCK] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_DOCK", False);
-  win_type[WINTYPE_TOOLBAR] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_TOOLBAR", False);
-  win_type[WINTYPE_MENU] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_MENU", False);
-  win_type[WINTYPE_UTILITY] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_UTILITY", False);
-  win_type[WINTYPE_SPLASH] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_SPLASH", False);
-  win_type[WINTYPE_DIALOG] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_DIALOG", False);
-  win_type[WINTYPE_NORMAL] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_NORMAL", False);
-  win_type[WINTYPE_DROPDOWN_MENU] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", False);
-  win_type[WINTYPE_POPUP_MENU] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_POPUP_MENU", False);
-  win_type[WINTYPE_TOOLTIP] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_TOOLTIP", False);
-  win_type[WINTYPE_NOTIFY] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_NOTIFICATION", False);
-  win_type[WINTYPE_COMBO] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_COMBO", False);
-  win_type[WINTYPE_DND] = XInternAtom(dpy,
-    "_NET_WM_WINDOW_TYPE_DND", False);
-
-  gaussian_map = make_gaussian_map(shadow_radius);
-  presum_gaussian(gaussian_map);
-
-  if(!root_init()){
-    exit(1);
-  }
-
-  black_picture = solid_picture(dpy, True, 1, 0, 0, 0);
-
-  // Allow for user-defined shadow color:
-  if (!shadow_red && !shadow_green && !shadow_blue)
-    cshadow_picture = black_picture;
-  else
-    cshadow_picture = solid_picture(dpy, True, 1,
-        shadow_red, shadow_green, shadow_blue);
-
-  all_damage = XFixesCreateRegion(dpy, 0, 0);
-  all_damage_is_dirty = False;
-  g_xregion_tmp = XFixesCreateRegion(dpy, 0, 0);
-
-  clip_changed = True;
-  XGrabServer(dpy);
-
-  XCompositeRedirectSubwindows(
-    dpy, root, CompositeRedirectManual);
-
-  XSelectInput(dpy, root,
-    SubstructureNotifyMask
-    | ExposureMask
-    | StructureNotifyMask
-    | PropertyChangeMask);
-
-  XQueryTree(dpy, root, &root_return,
-    &parent_return, &children, &nchildren);
-
-  for (i = 0; i < nchildren; i++) {
-    add_win(dpy, children[i], i ? children[i-1] : None);
-  }
-
-  XFree(children);
-
-  XUngrabServer(dpy);
-
-  ufd.fd = ConnectionNumber(dpy);
-  ufd.events = POLLIN;
-
-  {
-    XRectangle root_rect = { .x=0, .y=0,
-                             .width=root_width , .height=root_height };
-    XFixesSetRegion(dpy, g_xregion_tmp, &root_rect, 1);
-    paint_all(dpy, g_xregion_tmp);
-  }
-
-  for (;;) {
-    /*    dump_wins(); */
-    do {
-      if (!QLength(dpy)) {
-        // TODO: check and re-implement fade time logic.
-        int timeout = (configure_timer_started) ? 2 : fade_timeout();
-        if (unlikely(poll(&ufd, 1, timeout) == 0)) {
-          check_paint(dpy);
-           //   run_fades(dpy);
-          break;
-        }
-      }
-
-      XNextEvent(dpy, &ev);
-
-      if (likely((ev.type & 0x7f) != KeymapNotify)) {
-        discard_ignore(dpy, ev.xany.serial);
-      }
-
-#if DEBUG_EVENTS
-      fprintf(stderr, "event %s serial 0x%08x window 0x%08lx\n",
-          ev_name(&ev), ev_serial(&ev), ev_window(&ev));
-#endif
-
-      switch (ev.type) {
-        case FocusIn: {
-          if (!inactive_opacity) break;
-
-          // stop focusing windows the cursor is over.
-          // with this, windows dont focus right after being
-          // deiconified, this needs to be fixed by blocking
-          // the right kind of FocusOut event
-          if (ev.xfocus.detail == NotifyPointer) break;
-
-          win *fw = find_win(ev.xfocus.window);
-          if (IS_NORMAL_WIN(fw) && ! fw->userdefined_opacity) {
-            set_opacity(dpy, fw, OPAQUE);
-          }
-          break;
-        }
-        case FocusOut: {
-          if (!inactive_opacity) break;
-
-          // this fixes deiconify refocus
-          // need != notifygrab here otherwise windows wont
-          // lower opacity when grabbed for dragging
-          if (ev.xfocus.mode != NotifyGrab
-              && ev.xfocus.detail == NotifyVirtual) break;
-
-          win *fw = find_win(ev.xfocus.window);
-          if (IS_NORMAL_WIN(fw) && ! fw->userdefined_opacity) {
-            set_opacity(dpy, fw, INACTIVE_OPACITY);
-          }
-          break;
-        }
-        case CreateNotify:
-          //if (ev.xcreatewindow.override_redirect) break;
-          add_win(dpy, ev.xcreatewindow.window, 0);
-          break;
-        case ConfigureNotify:
-          handle_ConfigureNotify(dpy, &ev.xconfigure);
-          break;
-        case DestroyNotify:
-          destroy_win(dpy, ev.xdestroywindow.window, True);
-          break;
-        case MapNotify:
-          map_win(dpy, ev.xmap.window, ev.xmap.serial, True);
-          break;
-        case UnmapNotify:
-          unmap_win(dpy, ev.xunmap.window, True);
-          break;
-        case ReparentNotify:
-          // Reparent for instance occurs, when the window manager restarts. In the
-          // process, events we registered for previously are lost. Events for toplevel
-          // windows, as well as PropertyChange events for non-toplevel clients are
-          // re-registered in add_win. However, *afterwards* the client may be reparented
-          // *again*, from root to its corresponding toplevel window. Thus, we have to
-          // register client events again!
-          // Note that currently we do NOT check for "stale" window states. Possibly,
-          // a hidden window where the client is reparented may remain hidden.
-          // I did not see this in pracice though, since we take the _NET_WM_STATE_HIDDEN
-          // from the client window and the client *should* be tied to its toplevel window.
-          if (ev.xreparent.parent == root) {
-            add_win(dpy, ev.xreparent.window, 0);
-          } else {
-            add_damage_if_hidden_changed(ev.xreparent.window, true);
-            // FIXME: we only manage toplevel windows, so does this EVER fire?
-            destroy_win(dpy, ev.xreparent.window, True);
-          }
-          break;
-        case CirculateNotify:
-          circulate_win(dpy, &ev.xcirculate);
-          break;
-        case Expose:
-          if (ev.xexpose.window == root) {
-            int more = ev.xexpose.count + 1;
-            if (n_expose == size_expose) {
-              if (expose_rects) {
-                expose_rects = (XRectangle *)realloc(expose_rects,
-                  (size_expose + more) * sizeof(XRectangle));
-                size_expose += more;
-              } else {
-                expose_rects = (XRectangle *)malloc(more * sizeof(XRectangle));
-                size_expose = more;
-              }
-            }
-            expose_rects[n_expose].x = ev.xexpose.x;
-            expose_rects[n_expose].y = ev.xexpose.y;
-            expose_rects[n_expose].width = ev.xexpose.width;
-            expose_rects[n_expose].height = ev.xexpose.height;
-            n_expose++;
-            if (ev.xexpose.count == 0) {
-              expose_root(dpy, root, expose_rects, n_expose);
-              n_expose = 0;
-            }
-          }
-          break;
-        case PropertyNotify:
-          for (p = 0; root_background_props[p]; p++) {
-            if (ev.xproperty.atom ==
-                XInternAtom(dpy, root_background_props[p], False)) {
-              if (root_tile) {
-                XClearArea(dpy, root, 0, 0, 0, 0, True);
-                XRenderFreePicture(dpy, root_tile);
-                root_tile = None;
+static void destroy_client(wl_resource *r) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    wl_resource_set_user_data(r, nullptr);
+    if (cl->xdg_toplevel) wl_resource_set_user_data(cl->xdg_toplevel, nullptr);
+    if (cl->xdg_surface) wl_resource_set_user_data(cl->xdg_surface, nullptr);
+    if (cl->xdg_popup) wl_resource_set_user_data(cl->xdg_popup, nullptr);
+    if (cl->layer_surface) wl_resource_set_user_data(cl->layer_surface, nullptr);
+    for (Client *other : g_comp.clients) if (other->parent == cl) other->parent = nullptr;
+    auto it = std::find(g_comp.clients.begin(), g_comp.clients.end(), cl);
+    if (it != g_comp.clients.end()) g_comp.clients.erase(it);
+    if (g_comp.hover == cl) g_comp.hover = nullptr;
+    if (g_comp.dragging == cl) g_comp.dragging = nullptr;
+    if (g_comp.resizing == cl) g_comp.resizing = nullptr;
+    if (g_comp.focused == cl) {
+        g_comp.focused = nullptr;
+        for (int i = (int)g_comp.clients.size() - 1; i >= 0; --i) {
+            if (g_comp.clients[i]->buffer && g_comp.clients[i]->w > 0) {
+                focus_client(g_comp.clients[i]);
                 break;
-              }
             }
-          }
-          // if (ev.xproperty.atom == atom_net_active_window) {
-          //   fprintf(stderr, "active win changed\n");
-          // }
+        }
+    }
+    if (cl->tex) SDL_DestroyTexture(cl->tex);
+    delete cl;
+}
 
-          /* check if Trans property was changed */
-          if (ev.xproperty.atom == atom_opacity) {
-            /* reset mode and redraw window */
-            win *w = find_win(ev.xproperty.window);
-            if (w) {
-              uint opacity = win_suggest_opacity(w, &w->userdefined_opacity);
-              set_opacity(dpy, w, opacity);
+static void surf_attach(wl_client *, wl_resource *r, wl_resource *buf, int32_t, int32_t) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (cl) cl->buffer = buf;
+}
+static void surf_frame(wl_client *c, wl_resource *r, uint32_t id) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    if (cl->frame_cb) wl_resource_destroy(cl->frame_cb);
+    cl->frame_cb = wl_resource_create(c, &wl_callback_interface, 1, id);
+    wl_resource_set_implementation(cl->frame_cb, nullptr, nullptr, nullptr);
+}
+static void surf_commit(wl_client *, wl_resource *r) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    if (cl->xdg_surface && !cl->configured) {
+        if (cl->xdg_toplevel) {
+            struct wl_array st; wl_array_init(&st);
+            uint32_t *a = (uint32_t *)wl_array_add(&st, sizeof(uint32_t));
+            if (a) *a = XDG_TOPLEVEL_STATE_ACTIVATED;
+            if (cl->title.find("Desktop") != std::string::npos) {
+                int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
+                cl->x = 0; cl->y = 0; cl->decorated = false;
+                xdg_toplevel_send_configure(cl->xdg_toplevel, sw, sh, &st);
+            } else {
+                int off = (g_comp.cascade_idx++ % 6) * 28;
+                cl->x = DESKBAR_W + 28 + off;
+                cl->y = TITLE_H + 34 + off;
+                xdg_toplevel_send_configure(cl->xdg_toplevel, 960, 640, &st);
             }
-          } else if (ev.xproperty.atom == atom_net_wm_state) {
-            add_damage_if_hidden_changed(ev.xproperty.window, false);
-          }
-          break;
-        case SelectionClear:
-          fprintf(stderr, "Another composite manager started and took the _NET_WM_CM_Sn "
-	          "selection. Bye.\n");
-          exit(0);
-          break;
-        default:
-          if (likely(ev.type == damage_event + XDamageNotify)) {
-            damage_win(dpy, (XDamageNotifyEvent *)&ev);
-          }
-          break;
-      }
-    } while (QLength(dpy));
+            wl_array_release(&st);
+            focus_client(cl);
+        } else if (cl->xdg_popup) {
+            xdg_popup_send_configure(cl->xdg_popup, cl->rel_x, cl->rel_y, cl->w > 0 ? cl->w : 240, cl->h > 0 ? cl->h : 200);
+        }
+        xdg_surface_send_configure(cl->xdg_surface, wl_display_next_serial(g_comp.display));
+        cl->configured = true;
+    }
+    if (cl->buffer) {
+        struct wl_shm_buffer *shm = wl_shm_buffer_get(cl->buffer);
+        if (shm) {
+            int bw = wl_shm_buffer_get_width(shm);
+            int bh = wl_shm_buffer_get_height(shm);
+            int stride = wl_shm_buffer_get_stride(shm);
+            uint32_t fmt = wl_shm_buffer_get_format(shm);
+            if (bw > 0 && bh > 0) {
+                if (!cl->tex || cl->w != bw || cl->h != bh) {
+                    if (cl->tex) SDL_DestroyTexture(cl->tex);
+                    cl->tex = SDL_CreateTexture(g_comp.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
+                    SDL_SetTextureBlendMode(cl->tex, (fmt == WL_SHM_FORMAT_ARGB8888) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+                    cl->w = bw; cl->h = bh;
+                }
+                wl_shm_buffer_begin_access(shm);
+                SDL_UpdateTexture(cl->tex, nullptr, wl_shm_buffer_get_data(shm), stride);
+                wl_shm_buffer_end_access(shm);
+            }
+        }
+        wl_buffer_send_release(cl->buffer);
+    }
+    if (cl->frame_cb) {
+        wl_callback_send_done(cl->frame_cb, SDL_GetTicks());
+        wl_resource_destroy(cl->frame_cb);
+        cl->frame_cb = nullptr;
+    }
+}
 
-    check_paint(dpy);
-  }
+static const struct wl_surface_interface surf_impl = {
+    destroy_res, surf_attach, noop_rect, surf_frame, noop_reg, noop_reg, surf_commit, noop_int, noop_int, noop_rect
+};
+static void comp_create_surf(wl_client *c, wl_resource *, uint32_t id) {
+    Client *cl = new Client();
+    cl->surface = wl_resource_create(c, &wl_surface_interface, 4, id);
+    wl_resource_set_implementation(cl->surface, &surf_impl, cl, destroy_client);
+    g_comp.clients.push_back(cl);
 }
+static void comp_create_reg(wl_client *c, wl_resource *, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &wl_region_interface, 1, id);
+    wl_resource_set_implementation(r, (const void *const[]){ (void*)destroy_res, (void*)noop_rect, (void*)noop_rect }, nullptr, nullptr);
 }
+static const struct wl_compositor_interface comp_impl = { comp_create_surf, comp_create_reg };
+static void bind_comp(wl_client *c, void *, uint32_t v, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &wl_compositor_interface, std::min(v, 4u), id);
+    wl_resource_set_implementation(r, &comp_impl, nullptr, nullptr);
+}
+static void top_set_title(wl_client *, wl_resource *r, const char *t) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    cl->title = t ? t : "";
+    if (!cl->ssd_negotiated && (cl->title == "st-wl" || cl->title.find("SameBoy") != std::string::npos)) {
+        cl->decorated = true;
+        if (cl->y < TITLE_H + 8) cl->y = TITLE_H + 16;
+    }
+}
+static void top_move(wl_client *, wl_resource *r, wl_resource *, uint32_t) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    int mx = 0, my = 0; SDL_GetMouseState(&mx, &my);
+    g_comp.dragging = cl;
+    g_comp.drag_ox = mx - cl->x;
+    g_comp.drag_oy = my - cl->y;
+}
+static void top_resize(wl_client *, wl_resource *r, wl_resource *, uint32_t, uint32_t) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    int mx = 0, my = 0; SDL_GetMouseState(&mx, &my);
+    g_comp.resizing = cl;
+    g_comp.resize_start_w = cl->w; g_comp.resize_start_h = cl->h;
+    g_comp.resize_mx = mx; g_comp.resize_my = my;
+}
+static void top_max(wl_client *, wl_resource *r) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (cl && !cl->maximized) toggle_maximize(cl);
+}
+static void top_unmax(wl_client *, wl_resource *r) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (cl && cl->maximized) toggle_maximize(cl);
+}
+static const struct xdg_toplevel_interface top_impl = {
+    destroy_res, noop_reg, top_set_title, (void(*)(wl_client*,wl_resource*,const char*))noop_void,
+    noop_menu, top_move, top_resize, noop_size, noop_size, top_max, top_unmax, noop_reg, noop_void, noop_void
+};
+static void xdg_get_top(wl_client *c, wl_resource *r, uint32_t id) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    cl->xdg_toplevel = wl_resource_create(c, &xdg_toplevel_interface, 1, id);
+    wl_resource_set_implementation(cl->xdg_toplevel, &top_impl, cl, nullptr);
+}
+static const struct xdg_popup_interface popup_impl = { destroy_res, (void(*)(wl_client*,wl_resource*,wl_resource*,uint32_t))noop_void, nullptr };
+static void xdg_get_popup(wl_client *c, wl_resource *r, uint32_t id, wl_resource *parent_xdg, wl_resource *) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    Client *pcl = parent_xdg ? (Client *)wl_resource_get_user_data(parent_xdg) : nullptr;
+    if (!cl) return;
+    cl->parent = pcl;
+    cl->rel_x = 12; cl->rel_y = 28;
+    cl->xdg_popup = wl_resource_create(c, &xdg_popup_interface, 1, id);
+    wl_resource_set_implementation(cl->xdg_popup, &popup_impl, cl, nullptr);
+}
+static void xdg_ack(wl_client *, wl_resource *, uint32_t) {}
+static const struct xdg_surface_interface xsurf_impl = { destroy_res, xdg_get_top, xdg_get_popup, noop_rect, xdg_ack };
+static void wm_get_surf(wl_client *c, wl_resource *, uint32_t id, wl_resource *sres) {
+    Client *cl = (Client *)wl_resource_get_user_data(sres);
+    if (!cl) return;
+    cl->xdg_surface = wl_resource_create(c, &xdg_surface_interface, 1, id);
+    wl_resource_set_implementation(cl->xdg_surface, &xsurf_impl, cl, nullptr);
+}
+static void wm_pong(wl_client *, wl_resource *, uint32_t) {}
+static const struct xdg_wm_base_interface wm_impl = { destroy_res, (void(*)(wl_client*,wl_resource*,uint32_t))noop_void, wm_get_surf, wm_pong };
+static void bind_wm(wl_client *c, void *, uint32_t v, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &xdg_wm_base_interface, std::min(v, 2u), id);
+    wl_resource_set_implementation(r, &wm_impl, nullptr, nullptr);
+}
+
+static void lsurf_set_size(wl_client *, wl_resource *r, uint32_t w, uint32_t h) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (!cl) return;
+    int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
+    uint32_t cw = (w > 0 && w <= (uint32_t)(sw - DESKBAR_W)) ? w : (uint32_t)(sw - DESKBAR_W);
+    uint32_t ch = (h > 0 && h <= (uint32_t)sh) ? h : 420;
+    cl->x = DESKBAR_W; cl->y = 0;
+    zwlr_layer_surface_v1_send_configure(r, wl_display_next_serial(g_comp.display), cw, ch);
+    focus_client(cl);
+}
+static void lsurf_ack(wl_client *, wl_resource *r, uint32_t) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    if (cl) { cl->configured = true; focus_client(cl); }
+}
+static const struct zwlr_layer_surface_v1_interface lsurf_impl = {
+    lsurf_set_size, (void(*)(wl_client*,wl_resource*,uint32_t))noop_void, noop_int, noop_rect,
+    (void(*)(wl_client*,wl_resource*,uint32_t))noop_void, noop_reg, lsurf_ack, destroy_res
+};
+static void lshell_get_surf(wl_client *c, wl_resource *, uint32_t id, wl_resource *sres, wl_resource *, uint32_t, const char *) {
+    Client *cl = (Client *)wl_resource_get_user_data(sres);
+    if (!cl) return;
+    int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
+    cl->decorated = false; cl->x = DESKBAR_W; cl->y = 0;
+    wl_resource *r = wl_resource_create(c, &zwlr_layer_surface_v1_interface, 1, id);
+    cl->layer_surface = r;
+    wl_resource_set_implementation(r, &lsurf_impl, cl, nullptr);
+    zwlr_layer_surface_v1_send_configure(r, wl_display_next_serial(g_comp.display), sw - DESKBAR_W, 420);
+    focus_client(cl);
+}
+static const struct zwlr_layer_shell_v1_interface lshell_impl = { lshell_get_surf };
+static void bind_lshell(wl_client *c, void *, uint32_t v, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &zwlr_layer_shell_v1_interface, std::min(v, 4u), id);
+    wl_resource_set_implementation(r, &lshell_impl, nullptr, nullptr);
+}
+
+static void deco_set_mode(wl_client *, wl_resource *r, uint32_t mode) {
+    Client *cl = (Client *)wl_resource_get_user_data(r);
+    bool ssd = (mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    if (cl) { cl->ssd_negotiated = true; cl->decorated = ssd; }
+    zxdg_toplevel_decoration_v1_send_configure(r, ssd ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+}
+static void deco_unset_mode(wl_client *, wl_resource *r) {
+    zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+static const struct zxdg_toplevel_decoration_v1_interface deco_impl = { destroy_res, deco_set_mode, deco_unset_mode };
+static void deco_mgr_get(wl_client *c, wl_resource *, uint32_t id, wl_resource *top) {
+    Client *cl = (Client *)wl_resource_get_user_data(top);
+    if (cl) { cl->ssd_negotiated = true; cl->decorated = true; if (cl->y < TITLE_H + 8) cl->y = TITLE_H + 16; }
+    wl_resource *r = wl_resource_create(c, &zxdg_toplevel_decoration_v1_interface, 1, id);
+    wl_resource_set_implementation(r, &deco_impl, cl, nullptr);
+    zxdg_toplevel_decoration_v1_send_configure(r, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+static const struct zxdg_decoration_manager_v1_interface deco_mgr_impl = { destroy_res, deco_mgr_get };
+static void bind_deco(wl_client *c, void *, uint32_t v, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &zxdg_decoration_manager_v1_interface, std::min(v, 1u), id);
+    wl_resource_set_implementation(r, &deco_mgr_impl, nullptr, nullptr);
+}
+
+static void ptr_cursor(wl_client *, wl_resource *, uint32_t, wl_resource *, int32_t, int32_t) {}
+static const struct wl_pointer_interface ptr_impl = { ptr_cursor, destroy_res };
+static const struct wl_keyboard_interface kbd_impl = { destroy_res };
+static void destroy_ptr(wl_resource *r) { g_ptrs.erase(wl_resource_get_client(r)); }
+static void destroy_kbd(wl_resource *r) { g_kbds.erase(wl_resource_get_client(r)); }
+static void seat_ptr(wl_client *c, wl_resource *r, uint32_t id) {
+    wl_resource *pr = wl_resource_create(c, &wl_pointer_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(pr, &ptr_impl, nullptr, destroy_ptr);
+    g_ptrs[c] = pr;
+}
+static void seat_kbd(wl_client *c, wl_resource *r, uint32_t id) {
+    wl_resource *kr = wl_resource_create(c, &wl_keyboard_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(kr, &kbd_impl, nullptr, destroy_kbd);
+    send_keymap(kr);
+    if (wl_resource_get_version(kr) >= 4) wl_keyboard_send_repeat_info(kr, 25, 600);
+    g_kbds[c] = kr;
+    if (g_comp.focused && g_comp.focused->surface && wl_resource_get_client(g_comp.focused->surface) == c)
+        send_kbd_enter(g_comp.focused);
+}
+static void seat_touch(wl_client *c, wl_resource *, uint32_t id) { wl_resource_create(c, &wl_touch_interface, 1, id); }
+static const struct wl_seat_interface seat_impl = { seat_ptr, seat_kbd, seat_touch, destroy_res };
+static void bind_seat(wl_client *c, void *, uint32_t v, uint32_t id) {
+    uint32_t ver = std::min(v, 5u);
+    wl_resource *r = wl_resource_create(c, &wl_seat_interface, ver, id);
+    wl_resource_set_implementation(r, &seat_impl, nullptr, nullptr);
+    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+    if (ver >= 2) wl_seat_send_name(r, "seat0");
+}
+static void bind_output(wl_client *c, void *, uint32_t v, uint32_t id) {
+    int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
+    wl_resource *r = wl_resource_create(c, &wl_output_interface, std::min(v, 3u), id);
+    wl_output_send_geometry(r, 0, 0, 520, 290, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Y-SWAY", "Display", WL_OUTPUT_TRANSFORM_NORMAL);
+    wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, sw, sh, 60000);
+    if (wl_resource_get_version(r) >= 2) wl_output_send_done(r);
+}
+
+
+static mu_Context g_mu;
+static SDL_Texture *g_ui_tex = nullptr;
+static std::vector<uint32_t> g_ui_pix;
+static int g_ui_w = 0, g_ui_h = 0;
+static mu_Rect g_ui_clip = { 0, 0, 1920, 1080 };
+static bool g_start_open = false;
+
+struct AppEntry { std::string name; std::string exec; };
+static std::vector<AppEntry> g_apps;
+static bool g_apps_loaded = false;
+static bool g_apps_open = false;
+static char g_app_search[128] = "";
+
+static void scan_desktop_apps() {
+    if (g_apps_loaded) return;
+    g_apps_loaded = true;
+    g_apps.clear();
+    const char *home = getenv("HOME");
+    std::vector<std::string> dirs = {
+        home ? std::string(home) + "/.local/share/applications" : "",
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+        "/var/lib/flatpak/exports/share/applications",
+        "/var/lib/snapd/desktop/applications"
+    };
+    std::unordered_map<std::string, bool> seen;
+    for (const auto &d : dirs) {
+        if (d.empty()) continue;
+        DIR *dp = opendir(d.c_str());
+        if (!dp) continue;
+        struct dirent *de;
+        while ((de = readdir(dp)) != nullptr) {
+            std::string fn = de->d_name;
+            if (fn.size() < 9 || fn.substr(fn.size() - 8) != ".desktop") continue;
+            std::ifstream in(d + "/" + fn);
+            std::string line, name, exec;
+            bool hidden = false;
+            while (std::getline(in, line)) {
+                if (line.rfind("Name=", 0) == 0 && name.empty()) name = line.substr(5);
+                else if (line.rfind("Exec=", 0) == 0 && exec.empty()) {
+                    exec = line.substr(5);
+                    size_t pct = exec.find('%');
+                    if (pct != std::string::npos) exec = exec.substr(0, pct);
+                } else if (line == "NoDisplay=true" || line == "Hidden=true") hidden = true;
+            }
+            if (!hidden && !name.empty() && !exec.empty() && !seen[name]) {
+                seen[name] = true;
+                g_apps.push_back({ name, exec });
+            }
+        }
+        closedir(dp);
+    }
+    std::sort(g_apps.begin(), g_apps.end(), [](const AppEntry &a, const AppEntry &b) {
+        return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+}
+
+static bool icontains(const std::string &hay, const char *needle) {
+    if (!needle || !needle[0]) return true;
+    std::string h = hay, n = needle;
+    for (char &c : h) c = (char)tolower((unsigned char)c);
+    for (char &c : n) c = (char)tolower((unsigned char)c);
+    return h.find(n) != std::string::npos;
+}
+
+static bool g_show_keys  = true;
+
+static int mu_text_w(mu_Font, const char *text, int len) {
+    if (len < 0) len = (int)strlen(text);
+    int w = 0;
+    for (int i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 32 || c > 126) c = '?';
+        w += atlas[ATLAS_FONT + c].w;
+    }
+    return w;
+}
+static int mu_text_h(mu_Font) { return 18; }
+
+static void ui_draw_rect(mu_Rect r, mu_Color col) {
+    int x0 = std::max(r.x, g_ui_clip.x), y0 = std::max(r.y, g_ui_clip.y);
+    int x1 = std::min(r.x + r.w, g_ui_clip.x + g_ui_clip.w);
+    int y1 = std::min(r.y + r.h, g_ui_clip.y + g_ui_clip.h);
+    if (x1 <= x0 || y1 <= y0 || col.a == 0) return;
+    uint32_t px = ((uint32_t)col.a << 24) | ((uint32_t)col.r << 16) | ((uint32_t)col.g << 8) | (uint32_t)col.b;
+    for (int y = y0; y < y1; ++y) {
+        uint32_t *row = &g_ui_pix[y * g_ui_w];
+        for (int x = x0; x < x1; ++x) row[x] = px;
+    }
+}
+
+static void ui_draw_atlas(int id, mu_Rect dst, mu_Color col) {
+    mu_Rect src = atlas[id];
+    int x0 = std::max(dst.x, g_ui_clip.x), y0 = std::max(dst.y, g_ui_clip.y);
+    int x1 = std::min(dst.x + src.w, g_ui_clip.x + g_ui_clip.w);
+    int y1 = std::min(dst.y + src.h, g_ui_clip.y + g_ui_clip.h);
+    for (int y = y0; y < y1; ++y) {
+        int sy = src.y + (y - dst.y);
+        uint32_t *row = &g_ui_pix[y * g_ui_w];
+        for (int x = x0; x < x1; ++x) {
+            int sx = src.x + (x - dst.x);
+            uint8_t a = atlas_texture[sy * ATLAS_WIDTH + sx];
+            if (!a) continue;
+            uint8_t fa = (uint8_t)((a * col.a) / 255);
+            uint32_t bg = row[x];
+            uint8_t br = (bg >> 16) & 0xff, bgc = (bg >> 8) & 0xff, bb = bg & 0xff;
+            uint8_t rr = (uint8_t)((col.r * fa + br * (255 - fa)) / 255);
+            uint8_t rg = (uint8_t)((col.g * fa + bgc * (255 - fa)) / 255);
+            uint8_t rb = (uint8_t)((col.b * fa + bb * (255 - fa)) / 255);
+            row[x] = 0xFF000000u | ((uint32_t)rr << 16) | ((uint32_t)rg << 8) | (uint32_t)rb;
+        }
+    }
+}
+
+static void ui_draw_text(const char *str, mu_Vec2 pos, mu_Color col) {
+    mu_Rect dst = { pos.x, pos.y, 0, 0 };
+    for (const char *p = str; *p; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 32 || c > 126) c = '?';
+        int id = ATLAS_FONT + c;
+        dst.w = atlas[id].w; dst.h = atlas[id].h;
+        ui_draw_atlas(id, dst, col);
+        dst.x += dst.w;
+    }
+}
+
+static void ui_draw_icon(int id, mu_Rect r, mu_Color col) {
+    mu_Rect src = atlas[id];
+    int x = r.x + (r.w - src.w) / 2;
+    int y = r.y + (r.h - src.h) / 2;
+    ui_draw_atlas(id, mu_rect(x, y, src.w, src.h), col);
+}
+
+static void get_hw_status(char *out, size_t sz) {
+    int bat = -1, wifi = -1;
+    for (int b = 0; b < 4; ++b) {
+        char bp[96]; snprintf(bp, sizeof(bp), "/sys/class/power_supply/BAT%d/capacity", b);
+        if (FILE *fb = fopen(bp, "r")) { if (fscanf(fb, "%d", &bat) == 1) { fclose(fb); break; } fclose(fb); }
+    }
+    if (FILE *fw = fopen("/proc/net/wireless", "r")) {
+        char line[256]; int ln = 0;
+        while (fgets(line, sizeof(line), fw)) {
+            if (++ln >= 3) {
+                char iface[32]; int st; float link = 0;
+                if (sscanf(line, " %31[^:]: %d %f", iface, &st, &link) == 3) {
+                    wifi = std::clamp((int)(link * 100.0f / 70.0f), 0, 100);
+                    break;
+                }
+            }
+        }
+        fclose(fw);
+    }
+    time_t now = time(nullptr); struct tm *lt = localtime(&now);
+    char clk[24]; strftime(clk, sizeof(clk), "%a %H:%M", lt);
+    snprintf(out, sz, "WiFi:%s | Bat:%s | %s",
+             wifi >= 0 ? (std::to_string(wifi) + "%").c_str() : "N/A",
+             bat >= 0 ? (std::to_string(bat) + "%").c_str() : "AC", clk);
+}
+
+static void render_microui_shell(int ww, int wh) {
+    if (!g_ui_tex || g_ui_w != ww || g_ui_h != wh) {
+        if (g_ui_tex) SDL_DestroyTexture(g_ui_tex);
+        g_ui_w = ww; g_ui_h = wh;
+        g_ui_pix.assign((size_t)ww * wh, 0);
+        g_ui_tex = SDL_CreateTexture(g_comp.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, ww, wh);
+        SDL_SetTextureBlendMode(g_ui_tex, SDL_BLENDMODE_BLEND);
+    }
+    std::fill(g_ui_pix.begin(), g_ui_pix.end(), 0x00000000u);
+
+    mu_begin(&g_mu);
+
+    if (g_show_keys) {
+        if (mu_begin_window_ex(&g_mu, "Shortcuts", mu_rect(0, 0, ww, 28),
+                               MU_OPT_NOTITLE | MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
+            mu_layout_row(&g_mu, 7, (int[]){ 150, 165, 165, 165, 210, 210, -1 }, 20);
+            if (mu_button(&g_mu, "Alt+1: Apps List")) { scan_desktop_apps(); g_apps_open = !g_apps_open; }
+            if (mu_button(&g_mu, "Alt+2: Terminal"))   launch_app("/usr/local/bin/stwl-ultra");
+            if (mu_button(&g_mu, "Alt+3: FAR2L"))      launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal");
+            if (mu_button(&g_mu, "Alt+4: Brave"))      launch_app("brave-browser-stable");
+            mu_label(&g_mu, "Alt+LDrag: Move Window");
+            mu_label(&g_mu, "Alt+RDrag: Resize Window");
+            if (mu_button(&g_mu, "Hide Bar")) g_show_keys = false;
+            mu_end_window(&g_mu);
+        }
+    }
+
+    if (mu_begin_window_ex(&g_mu, "Panel", mu_rect(0, wh - PANEL_H, ww, PANEL_H),
+                           MU_OPT_NOTITLE | MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
+        static char stat_str[96] = "WiFi:-- | Bat:AC";
+        static uint32_t last_hw = 0;
+        if (SDL_GetTicks() - last_hw > 2000 || last_hw == 0) { get_hw_status(stat_str, sizeof(stat_str)); last_hw = SDL_GetTicks(); }
+
+        mu_layout_row(&g_mu, 8, (int[]){ 68, 92, 80, 72, 72, 68, 68, -1 }, 26);
+        if (mu_button(&g_mu, g_start_open ? "[Start]" : "Start")) g_start_open = !g_start_open;
+        if (mu_button(&g_mu, "Apps"))       { scan_desktop_apps(); g_apps_open = !g_apps_open; }
+        if (mu_button(&g_mu, "Terminal"))   launch_app("/usr/local/bin/stwl-ultra");
+        if (mu_button(&g_mu, "FAR2L"))      launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal");
+        if (mu_button(&g_mu, "Brave"))      launch_app("brave-browser-stable");
+        if (mu_button(&g_mu, "Files (mew)")) launch_app("/usr/local/bin/ysw-mew-files");
+        if (mu_button(&g_mu, "Keys"))       { g_show_keys = !g_show_keys; }
+        mu_label(&g_mu, stat_str);
+        mu_end_window(&g_mu);
+    }
+
+
+    if (g_apps_open) {
+        scan_desktop_apps();
+        if (mu_begin_window_ex(&g_mu, "Installed Applications", mu_rect(12, 36, 380, wh - PANEL_H - 48),
+                               MU_OPT_NORESIZE)) {
+            mu_layout_row(&g_mu, 3, (int[]){ 54, -64, -1 }, 26);
+            mu_label(&g_mu, "Search:");
+            mu_textbox(&g_mu, g_app_search, sizeof(g_app_search));
+            if (mu_button(&g_mu, "Close")) g_apps_open = false;
+
+            mu_layout_row(&g_mu, 1, (int[]){ -1 }, -1);
+            mu_begin_panel(&g_mu, "AppList");
+                mu_layout_row(&g_mu, 1, (int[]){ -1 }, 26);
+                for (const auto &app : g_apps) {
+                    if (!icontains(app.name, g_app_search) && !icontains(app.exec, g_app_search)) continue;
+                    if (mu_button(&g_mu, app.name.c_str())) {
+                        g_apps_open = false;
+                        launch_app(app.exec.c_str());
+                    }
+                }
+                mu_end_panel(&g_mu);
+            mu_end_window(&g_mu);
+        }
+    }
+
+    if (g_start_open) {
+        if (mu_begin_window_ex(&g_mu, "Y-SWAY Menu & Shortcuts", mu_rect(6, wh - PANEL_H - 258, 280, 252),
+                               MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
+            mu_layout_row(&g_mu, 1, (int[]){ -1 }, 24);
+            if (mu_button(&g_mu, "Installed Apps List  [Alt+1 / Super+D]")) { g_start_open = false; scan_desktop_apps(); g_apps_open = true; }
+            if (mu_button(&g_mu, "Terminal (stwl)      [Alt+2 / Ctrl+Alt+T]")) { g_start_open = false; launch_app("/usr/local/bin/stwl-ultra"); }
+            if (mu_button(&g_mu, "FAR2L File Manager   [Alt+3 / Ctrl+Alt+F]")) { g_start_open = false; launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); }
+            if (mu_button(&g_mu, "Brave Browser        [Alt+4 / Ctrl+Alt+B]")) { g_start_open = false; launch_app("brave-browser-stable"); }
+            if (mu_button(&g_mu, "Snap Left / Right    [Ctrl+Alt+Left/Right]")) { g_start_open = false; }
+            if (mu_button(&g_mu, "Maximize / Close     [Ctrl+Alt+M / Q]")) { g_start_open = false; }
+            if (mu_button(&g_mu, "Restore Minimized Windows")) {
+                for (Client *c : g_comp.clients) c->minimized = false;
+                g_start_open = false;
+            }
+            if (mu_button(&g_mu, "Quit Y-SWAY Compositor")) { wl_display_terminate(g_comp.display); }
+            mu_end_window(&g_mu);
+        }
+    }
+
+    mu_end(&g_mu);
+
+    g_ui_clip = mu_rect(0, 0, ww, wh);
+    mu_Command *cmd = nullptr;
+    while (mu_next_command(&g_mu, &cmd)) {
+        switch (cmd->type) {
+            case MU_COMMAND_TEXT: ui_draw_text(cmd->text.str, cmd->text.pos, cmd->text.color); break;
+            case MU_COMMAND_RECT: ui_draw_rect(cmd->rect.rect, cmd->rect.color); break;
+            case MU_COMMAND_ICON: ui_draw_icon(cmd->icon.id, cmd->icon.rect, cmd->icon.color); break;
+            case MU_COMMAND_CLIP: g_ui_clip = cmd->clip.rect; break;
+        }
+    }
+
+    SDL_UpdateTexture(g_ui_tex, nullptr, g_ui_pix.data(), ww * 4);
+    SDL_RenderCopy(g_comp.ren, g_ui_tex, nullptr, nullptr);
+}
+
+static void render_scene() {
+    int ww = 1920, wh = 1080;
+    SDL_GetWindowSize(g_comp.win, &ww, &wh);
+
+    for (int y = 0; y < wh; y += 8) {
+        uint8_t r = 20 + (y * 16) / wh, g = 42 + (y * 34) / wh, b = 82 + (y * 54) / wh;
+        SDL_SetRenderDrawColor(g_comp.ren, r, g, b, 255);
+        SDL_Rect band = { 0, y, ww, 8 };
+        SDL_RenderFillRect(g_comp.ren, &band);
+    }
+
+    for (Client *c : g_comp.clients) {
+        if (c->parent) { c->x = c->parent->x + c->rel_x; c->y = c->parent->y + c->rel_y; c->minimized = c->parent->minimized; }
+        if (c->minimized || !c->tex || c->w <= 0 || c->h <= 0) continue;
+
+        if (c->decorated) {
+            bool act = (c == g_comp.focused);
+            SDL_SetRenderDrawColor(g_comp.ren, act ? 45 : 32, act ? 55 : 38, act ? 72 : 48, 255);
+            SDL_Rect bar = { c->x, c->y - TITLE_H, c->w, TITLE_H };
+            SDL_RenderFillRect(g_comp.ren, &bar);
+
+            SDL_SetRenderDrawColor(g_comp.ren, act ? 61 : 80, act ? 174 : 95, act ? 233 : 110, 255);
+            SDL_Rect accent = { c->x, c->y - 2, c->w, 2 };
+            SDL_RenderFillRect(g_comp.ren, &accent);
+
+            SDL_SetRenderDrawColor(g_comp.ren, 234, 179, 8, 255);
+            SDL_Rect bmin = { c->x + c->w - 66, c->y - TITLE_H + 5, 16, 16 }; SDL_RenderFillRect(g_comp.ren, &bmin);
+            SDL_SetRenderDrawColor(g_comp.ren, 59, 130, 246, 255);
+            SDL_Rect bmax = { c->x + c->w - 44, c->y - TITLE_H + 5, 16, 16 }; SDL_RenderFillRect(g_comp.ren, &bmax);
+            SDL_SetRenderDrawColor(g_comp.ren, 239, 68, 68, 255);
+            SDL_Rect bcls = { c->x + c->w - 22, c->y - TITLE_H + 5, 16, 16 }; SDL_RenderFillRect(g_comp.ren, &bcls);
+        }
+
+        SDL_Rect dst = { c->x, c->y, c->w, c->h };
+        SDL_RenderCopy(g_comp.ren, c->tex, nullptr, &dst);
+    }
+
+    render_microui_shell(ww, wh);
+    for (Client *c : g_comp.clients) if (c->layer_surface && c->tex && c->w > 0 && c->h > 0) { SDL_Rect dst = { c->x, c->y, c->w, c->h }; SDL_RenderCopy(g_comp.ren, c->tex, nullptr, &dst); }
+    SDL_RenderPresent(g_comp.ren);
+}
+static int on_tick(void *) {
+    if (g_comp.timer) wl_event_source_timer_update(g_comp.timer, 16);
+
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        uint32_t t = SDL_GetTicks();
+        if (ev.type == SDL_QUIT) {
+            wl_display_terminate(g_comp.display);
+            return 0;
+        } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            g_comp.mod_drag = false;
+            g_comp.dragging = nullptr;
+            g_comp.resizing = nullptr;
+        } else if (ev.type == SDL_MOUSEMOTION) {
+            SDL_Event nxt;
+            while (SDL_PeepEvents(&nxt, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) ev = nxt;
+            int mx = ev.motion.x, my = ev.motion.y;
+            mu_input_mousemove(&g_mu, mx, my);
+            if (g_comp.dragging) {
+                g_comp.dragging->x = std::max(DESKBAR_W, mx - g_comp.drag_ox);
+                g_comp.dragging->y = std::max(g_comp.dragging->decorated ? TITLE_H : 0, my - g_comp.drag_oy);
+            } else if (g_comp.resizing && g_comp.resizing->xdg_toplevel) {
+                int nw = std::max(320, g_comp.resize_start_w + (mx - g_comp.resize_mx));
+                int nh = std::max(200, g_comp.resize_start_h + (my - g_comp.resize_my));
+                struct wl_array st; wl_array_init(&st);
+                uint32_t *a = (uint32_t *)wl_array_add(&st, sizeof(uint32_t));
+                if (a) *a = XDG_TOPLEVEL_STATE_ACTIVATED;
+                xdg_toplevel_send_configure(g_comp.resizing->xdg_toplevel, nw, nh, &st);
+                wl_array_release(&st);
+                if (g_comp.resizing->xdg_surface) xdg_surface_send_configure(g_comp.resizing->xdg_surface, wl_display_next_serial(g_comp.display));
+            } else {
+                Client *target = nullptr;
+                if (mx < DESKBAR_W) {
+                    for (Client *dc : g_comp.clients)
+                        if (dc->title.find("Desktop") != std::string::npos && dc->buffer) { target = dc; break; }
+                }
+                if (!target) for (int i = (int)g_comp.clients.size() - 1; i >= 0; --i) {
+                    Client *c = g_comp.clients[i];
+                    if (c->minimized || !c->buffer || c->w <= 0 || c->h <= 0) continue;
+                    if (mx >= c->x && mx < c->x + c->w && my >= c->y && my < c->y + c->h) { target = c; break; }
+                }
+                if (target != g_comp.hover) {
+                    if (g_comp.hover && g_comp.hover->surface && get_ptr(g_comp.hover)) {
+                        wl_resource *old_pr = get_ptr(g_comp.hover);
+                        wl_pointer_send_leave(old_pr, wl_display_next_serial(g_comp.display), g_comp.hover->surface);
+                        if (wl_resource_get_version(old_pr) >= 5) wl_pointer_send_frame(old_pr);
+                    }
+                    g_comp.hover = target;
+                    if (target && target->surface && get_ptr(target)) {
+                        wl_resource *pr = get_ptr(target);
+                        wl_pointer_send_enter(pr, wl_display_next_serial(g_comp.display), target->surface,
+                            wl_fixed_from_int(mx - target->x), wl_fixed_from_int(my - target->y));
+                        if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+                    }
+                }
+                if (target && get_ptr(target)) {
+                    wl_resource *pr = get_ptr(target);
+                    wl_pointer_send_motion(pr, t, wl_fixed_from_int(mx - target->x), wl_fixed_from_int(my - target->y));
+                    if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+                }
+            }
+        } else if (ev.type == SDL_MOUSEBUTTONDOWN) {
+            uint32_t wbtn = (ev.button.button == SDL_BUTTON_RIGHT) ? BTN_RIGHT : (ev.button.button == SDL_BUTTON_MIDDLE) ? BTN_MIDDLE : BTN_LEFT;
+            int mx = ev.button.x, my = ev.button.y;
+            int ww = 1920, wh = 1080; SDL_GetWindowSize(g_comp.win, &ww, &wh);
+            bool in_ui = (my >= wh - PANEL_H) || (g_show_keys && my < 28) || (g_start_open && mx < 292 && my >= wh - PANEL_H - 264) || (g_apps_open && mx >= 12 && mx <= 392 && my >= 36 && my <= wh - PANEL_H - 12);
+            if (in_ui) {
+                int mb = (wbtn == BTN_LEFT) ? MU_MOUSE_LEFT : (wbtn == BTN_RIGHT) ? MU_MOUSE_RIGHT : MU_MOUSE_MIDDLE;
+                mu_input_mousemove(&g_mu, mx, my);
+                mu_input_mousedown(&g_mu, mx, my, mb);
+                continue;
+            }
+            if (mx < DESKBAR_W) {
+                for (Client *dc : g_comp.clients) {
+                    if (dc->title.find("Desktop") != std::string::npos && dc->buffer) {
+                        focus_client(dc);
+                        if (wl_resource *pr = get_ptr(dc)) {
+                            uint32_t ser = wl_display_next_serial(g_comp.display);
+                            wl_pointer_send_enter(pr, ser, dc->surface, wl_fixed_from_int(mx), wl_fixed_from_int(my));
+                            wl_pointer_send_motion(pr, t, wl_fixed_from_int(mx), wl_fixed_from_int(my));
+                            wl_pointer_send_button(pr, ser, t, wbtn, WL_POINTER_BUTTON_STATE_PRESSED);
+                            if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                for (int i = (int)g_comp.clients.size() - 1; i >= 0; --i) {
+                    Client *c = g_comp.clients[i];
+                    if (c->minimized || !c->buffer || c->w <= 0 || c->h <= 0) continue;
+                    int top = c->decorated ? (c->y - TITLE_H) : c->y;
+                    if (mx >= c->x && mx < c->x + c->w && my >= top && my < c->y + c->h) {
+                        focus_client(c);
+                        bool mod_active = g_comp.mod_drag || (SDL_GetModState() & (KMOD_ALT | KMOD_GUI));
+                        if (mod_active && wbtn == BTN_LEFT && !c->layer_surface) {
+                            g_comp.dragging = c;
+                            g_comp.drag_ox = mx - c->x;
+                            g_comp.drag_oy = my - c->y;
+                        } else if (mod_active && wbtn == BTN_RIGHT && c->xdg_toplevel) {
+                            g_comp.resizing = c;
+                            g_comp.resize_start_w = c->w; g_comp.resize_start_h = c->h;
+                            g_comp.resize_mx = mx; g_comp.resize_my = my;
+                        } else if (c->decorated && my < c->y && wbtn == BTN_LEFT) {
+                            if (mx >= c->x + c->w - 22 && c->xdg_toplevel) {
+                                xdg_toplevel_send_close(c->xdg_toplevel);
+                            } else if (mx >= c->x + c->w - 44) {
+                                toggle_maximize(c);
+                            } else if (mx >= c->x + c->w - 66) {
+                                c->minimized = true;
+                                g_comp.focused = nullptr;
+                            } else {
+                                g_comp.dragging = c;
+                                g_comp.drag_ox = mx - c->x;
+                                g_comp.drag_oy = my - c->y;
+                            }
+                        } else if (get_ptr(c)) {
+                            wl_resource *pr = get_ptr(c);
+                            uint32_t ser = wl_display_next_serial(g_comp.display);
+                            wl_pointer_send_enter(pr, ser, c->surface, wl_fixed_from_int(mx - c->x), wl_fixed_from_int(my - c->y));
+                            wl_pointer_send_motion(pr, t, wl_fixed_from_int(mx - c->x), wl_fixed_from_int(my - c->y));
+                            wl_pointer_send_button(pr, ser, t, wbtn, WL_POINTER_BUTTON_STATE_PRESSED);
+                            if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+                        }
+                        break;
+                    }
+                }
+            }
+        } else if (ev.type == SDL_MOUSEBUTTONUP) {
+            uint32_t wbtn = (ev.button.button == SDL_BUTTON_RIGHT) ? BTN_RIGHT : (ev.button.button == SDL_BUTTON_MIDDLE) ? BTN_MIDDLE : BTN_LEFT;
+            int mb = (wbtn == BTN_LEFT) ? MU_MOUSE_LEFT : (wbtn == BTN_RIGHT) ? MU_MOUSE_RIGHT : MU_MOUSE_MIDDLE;
+            mu_input_mouseup(&g_mu, ev.button.x, ev.button.y, mb);
+            if (wbtn == BTN_LEFT) g_comp.dragging = nullptr;
+            if (wbtn == BTN_RIGHT) g_comp.resizing = nullptr;
+            Client *rel_c = g_comp.focused;
+            if (ev.button.x < DESKBAR_W) {
+                for (Client *dc : g_comp.clients)
+                    if (dc->title.find("Desktop") != std::string::npos && dc->buffer) { rel_c = dc; break; }
+            }
+            if (rel_c && get_ptr(rel_c)) {
+                wl_resource *pr = get_ptr(rel_c);
+                wl_pointer_send_button(pr, wl_display_next_serial(g_comp.display), t, wbtn, WL_POINTER_BUTTON_STATE_RELEASED);
+                if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+            }
+        } else if (ev.type == SDL_MOUSEWHEEL && g_apps_open) {
+            mu_input_scroll(&g_mu, 0, -ev.wheel.y * 30);
+        } else if (ev.type == SDL_MOUSEWHEEL && g_comp.focused && get_ptr(g_comp.focused)) {
+            wl_resource *pr = get_ptr(g_comp.focused);
+            wl_pointer_send_axis(pr, t, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_double(-ev.wheel.y * 15.0));
+            if (wl_resource_get_version(pr) >= 5) wl_pointer_send_frame(pr);
+        } else if (ev.type == SDL_TEXTINPUT && g_apps_open) {
+            mu_input_text(&g_mu, ev.text.text);
+        } else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
+            if (g_apps_open && ev.type == SDL_KEYDOWN) {
+                if (ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE) { g_apps_open = false; continue; }
+                if (ev.key.keysym.scancode == SDL_SCANCODE_BACKSPACE) { mu_input_keydown(&g_mu, MU_KEY_BACKSPACE); continue; }
+            }
+            SDL_Scancode sc = ev.key.keysym.scancode;
+            if (sc == SDL_SCANCODE_LALT || sc == SDL_SCANCODE_RALT || sc == SDL_SCANCODE_LGUI || sc == SDL_SCANCODE_RGUI)
+                g_comp.mod_drag = (ev.type == SDL_KEYDOWN);
+
+            if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                SDL_Keymod km = SDL_GetModState();
+                bool ctrl_alt = (km & KMOD_CTRL) && (km & KMOD_ALT);
+                bool super_k  = (km & KMOD_GUI);
+                auto clear_mods = [&]() {
+                    if (g_comp.focused && get_kbd(g_comp.focused))
+                        wl_keyboard_send_modifiers(get_kbd(g_comp.focused), wl_display_next_serial(g_comp.display), 0, 0, 0, 0);
+                };
+
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_1) { clear_mods(); scan_desktop_apps(); g_apps_open = !g_apps_open; continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_2) { clear_mods(); launch_app("/usr/local/bin/stwl-ultra"); continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_3) { clear_mods(); launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_4) { clear_mods(); launch_app("brave-browser-stable"); continue; }
+                if ((super_k && sc == SDL_SCANCODE_D) || (ctrl_alt && sc == SDL_SCANCODE_SPACE)) {
+                    clear_mods(); scan_desktop_apps(); g_apps_open = !g_apps_open; continue;
+                }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_5) { clear_mods(); launch_app("/usr/local/bin/ysw-mew-files"); continue; }
+                if ((ctrl_alt && sc == SDL_SCANCODE_T) || (super_k && sc == SDL_SCANCODE_RETURN)) {
+                    clear_mods(); launch_app("/usr/local/bin/stwl-ultra"); continue;
+                }
+                if (ctrl_alt && sc == SDL_SCANCODE_F) {
+                    clear_mods(); launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); continue;
+                }
+                if (ctrl_alt && sc == SDL_SCANCODE_B) {
+                    clear_mods(); launch_app("brave-browser-stable"); continue;
+                }
+                if ((ctrl_alt && sc == SDL_SCANCODE_Q) || ((km & KMOD_ALT) && (km & KMOD_SHIFT) && sc == SDL_SCANCODE_Q)) {
+                    clear_mods();
+                    if (g_comp.focused && g_comp.focused->xdg_toplevel) xdg_toplevel_send_close(g_comp.focused->xdg_toplevel);
+                    continue;
+                }
+                if ((ctrl_alt && sc == SDL_SCANCODE_M) || (super_k && sc == SDL_SCANCODE_UP)) {
+                    clear_mods();
+                    if (g_comp.focused && g_comp.focused->xdg_toplevel) toggle_maximize(g_comp.focused);
+                    continue;
+                }
+                if (ctrl_alt && (sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT)) {
+                    clear_mods();
+                    Client *fc = g_comp.focused;
+                    if (fc && fc->xdg_toplevel) {
+                        int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
+                        int hw = (sw - DESKBAR_W) / 2;
+                        fc->x = (sc == SDL_SCANCODE_LEFT) ? DESKBAR_W : (DESKBAR_W + hw);
+                        fc->y = fc->decorated ? TITLE_H : 0;
+                        struct wl_array st; wl_array_init(&st);
+                        xdg_toplevel_send_configure(fc->xdg_toplevel, hw, sh - fc->y, &st);
+                        wl_array_release(&st);
+                        if (fc->xdg_surface) xdg_surface_send_configure(fc->xdg_surface, wl_display_next_serial(g_comp.display));
+                    }
+                    continue;
+                }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_TAB) {
+                    clear_mods();
+                    for (Client *c : g_comp.clients) {
+                        if (!c->layer_surface && c->buffer && c != g_comp.focused) {
+                            c->minimized = false;
+                            focus_client(c);
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            uint32_t code = sdl_to_evdev(sc);
+            wl_resource *kr = get_kbd(g_comp.focused);
+            if (g_comp.focused && kr && code) {
+                uint32_t ser = wl_display_next_serial(g_comp.display);
+                SDL_Keymod km = SDL_GetModState();
+                uint32_t mods = ((km & KMOD_SHIFT) ? 1 : 0) | ((km & KMOD_CTRL) ? 4 : 0) | ((km & KMOD_ALT) ? 8 : 0) | ((km & KMOD_GUI) ? 64 : 0);
+                wl_keyboard_send_modifiers(kr, ser, mods, 0, 0, 0);
+                wl_keyboard_send_key(kr, ser, t, code, (ev.type == SDL_KEYDOWN) ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+            }
+        }
+    }
+
+    wl_display_flush_clients(g_comp.display);
+    render_scene();
+    return 0;
+}
+int main(int, char **) {
+    mu_init(&g_mu);
+    g_mu.text_width = mu_text_w;
+    g_mu.text_height = mu_text_h;
+    struct rlimit rl = { 524288, 524288 };
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0 && getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+        rl.rlim_cur = rl.rlim_max;
+        setrlimit(RLIMIT_NOFILE, &rl);
+    }
+
+    if (!getenv("XDG_RUNTIME_DIR")) {
+        char rdir[64]; snprintf(rdir, sizeof(rdir), "/run/user/%d", getuid());
+        mkdir(rdir, 0700);
+        setenv("XDG_RUNTIME_DIR", rdir, 1);
+    }
+    unsetenv("WAYLAND_DISPLAY");
+    unsetenv("SDL_VIDEODRIVER");
+    setenv("GTK_CSD", "0", 1);
+
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    g_comp.win = SDL_CreateWindow("Y-SWAY Wayland Compositor", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1920, 1080,
+                                  SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_FULLSCREEN_DESKTOP);
+    g_comp.ren = SDL_CreateRenderer(g_comp.win, -1, SDL_RENDERER_ACCELERATED);
+    SDL_StartTextInput();
+
+    g_comp.display = wl_display_create();
+    const char *sock = wl_display_add_socket_auto(g_comp.display);
+    if (!sock) { fprintf(stderr, "Failed to create Wayland socket\n"); return 1; }
+
+    unsetenv("DISPLAY");
+    setenv("WAYLAND_DISPLAY", sock, 1);
+    setenv("XDG_SESSION_TYPE", "wayland", 1);
+    setenv("XDG_CURRENT_DESKTOP", "Y-SWAY", 1);
+    setenv("SDL_VIDEODRIVER", "wayland", 1);
+    setenv("GDK_BACKEND", "wayland", 1);
+    setenv("QT_QPA_PLATFORM", "wayland", 1);
+    setenv("MOZ_ENABLE_WAYLAND", "1", 1);
+    printf("Y-SWAY Wayland Compositor listening on WAYLAND_DISPLAY=%s\n", sock);
+
+    wl_display_init_shm(g_comp.display);
+    wl_global_create(g_comp.display, &wl_compositor_interface, 4, nullptr, bind_comp);
+    wl_global_create(g_comp.display, &xdg_wm_base_interface, 2, nullptr, bind_wm);
+    wl_global_create(g_comp.display, &zwlr_layer_shell_v1_interface, 1, nullptr, bind_lshell);
+    wl_global_create(g_comp.display, &zxdg_decoration_manager_v1_interface, 1, nullptr, bind_deco);
+    wl_global_create(g_comp.display, &wl_seat_interface, 5, nullptr, bind_seat);
+    wl_global_create(g_comp.display, &wl_output_interface, 3, nullptr, bind_output);
+
+    g_comp.loop = wl_display_get_event_loop(g_comp.display);
+    g_comp.timer = wl_event_loop_add_timer(g_comp.loop, on_tick, nullptr);
+    wl_event_source_timer_update(g_comp.timer, 16);
+
+    wl_display_run(g_comp.display);
+    wl_display_destroy(g_comp.display);
+    SDL_DestroyRenderer(g_comp.ren);
+    SDL_DestroyWindow(g_comp.win);
+    SDL_Quit();
+    return 0;
+}
+
