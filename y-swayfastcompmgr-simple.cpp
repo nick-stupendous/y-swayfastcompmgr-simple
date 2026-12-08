@@ -6,6 +6,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdio>
@@ -98,16 +99,16 @@ static void launch_app(const char *cmd) {
     char bg[1024];
     if (strstr(cmd, "brave")) {
         snprintf(bg, sizeof(bg),
-            "env -u LD_LIBRARY_PATH -u DISPLAY brave-browser-stable --no-sandbox --ozone-platform=wayland "
+            "env LD_LIBRARY_PATH=/home/nick/spulsenadio -u DISPLAY brave-browser-stable --no-sandbox --ozone-platform=wayland "
             "--disable-gpu --disable-gpu-sandbox --disable-features=AudioServiceOutOfProcess,GlobalShortcutsPortal "
             "--class=BraveYSW --user-data-dir=/tmp/brave-ysw-$$ --no-first-run >/tmp/ysw-app.log 2>&1 &");
     } else if (strstr(cmd, "firefox")) {
         snprintf(bg, sizeof(bg),
-            "mkdir -p /tmp/ff-ysw-$$ && env -u LD_LIBRARY_PATH -u DISPLAY MOZ_ENABLE_WAYLAND=1 %s "
+            "mkdir -p /tmp/ff-ysw-$$ && env LD_LIBRARY_PATH=/home/nick/spulsenadio -u DISPLAY MOZ_ENABLE_WAYLAND=1 %s "
             "--no-remote --profile /tmp/ff-ysw-$$ >/tmp/ysw-app.log 2>&1 &", cmd);
     } else {
         snprintf(bg, sizeof(bg),
-            "env -u LD_LIBRARY_PATH -u DISPLAY GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland "
+            "env LD_LIBRARY_PATH=/home/nick/spulsenadio -u DISPLAY GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland "
             "SDL_VIDEODRIVER=wayland WINIT_UNIX_BACKEND=wayland %s >/tmp/ysw-app.log 2>&1 &", cmd);
     }
     if (system(bg) < 0) {}
@@ -297,7 +298,8 @@ static void surf_commit(wl_client *, wl_resource *r) {
                 if (!cl->tex || cl->w != bw || cl->h != bh) {
                     if (cl->tex) SDL_DestroyTexture(cl->tex);
                     cl->tex = SDL_CreateTexture(g_comp.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, bw, bh);
-                    SDL_SetTextureBlendMode(cl->tex, (fmt == WL_SHM_FORMAT_ARGB8888) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+                    bool opaque_win = (cl->title.find("havoc") != std::string::npos || cl->title.find("jafff") != std::string::npos || cl->title == "st-wl");
+                    SDL_SetTextureBlendMode(cl->tex, (!opaque_win && fmt == WL_SHM_FORMAT_ARGB8888) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
                     cl->w = bw; cl->h = bh;
                 }
                 wl_shm_buffer_begin_access(shm);
@@ -329,7 +331,7 @@ static void comp_create_reg(wl_client *c, wl_resource *, uint32_t id) {
 }
 static const struct wl_compositor_interface comp_impl = { comp_create_surf, comp_create_reg };
 static void bind_comp(wl_client *c, void *, uint32_t v, uint32_t id) {
-    wl_resource *r = wl_resource_create(c, &wl_compositor_interface, std::min(v, 4u), id);
+    wl_resource *r = wl_resource_create(c, &wl_compositor_interface, std::min(v, 6u), id);
     wl_resource_set_implementation(r, &comp_impl, nullptr, nullptr);
 }
 static void top_set_title(wl_client *, wl_resource *r, const char *t) {
@@ -486,6 +488,26 @@ static void bind_seat(wl_client *c, void *, uint32_t v, uint32_t id) {
     wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
     if (ver >= 2) wl_seat_send_name(r, "seat0");
 }
+
+static void dsrc_offer(wl_client *, wl_resource *, const char *) {}
+static const struct wl_data_source_interface dsrc_impl = { dsrc_offer, destroy_res, (void(*)(wl_client*,wl_resource*,uint32_t))noop_void };
+static void ddev_start_drag(wl_client *, wl_resource *, wl_resource *, wl_resource *, wl_resource *, uint32_t) {}
+static void ddev_set_sel(wl_client *, wl_resource *, wl_resource *, uint32_t) {}
+static const struct wl_data_device_interface ddev_impl = { ddev_start_drag, ddev_set_sel, destroy_res };
+static void ddm_create_src(wl_client *c, wl_resource *, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &wl_data_source_interface, 3, id);
+    wl_resource_set_implementation(r, &dsrc_impl, nullptr, nullptr);
+}
+static void ddm_get_dev(wl_client *c, wl_resource *, uint32_t id, wl_resource *) {
+    wl_resource *r = wl_resource_create(c, &wl_data_device_interface, 3, id);
+    wl_resource_set_implementation(r, &ddev_impl, nullptr, nullptr);
+}
+static const struct wl_data_device_manager_interface ddm_impl = { ddm_create_src, ddm_get_dev };
+static void bind_ddm(wl_client *c, void *, uint32_t v, uint32_t id) {
+    wl_resource *r = wl_resource_create(c, &wl_data_device_manager_interface, std::min(v, 3u), id);
+    wl_resource_set_implementation(r, &ddm_impl, nullptr, nullptr);
+}
+
 static void bind_output(wl_client *c, void *, uint32_t v, uint32_t id) {
     int sw = 1920, sh = 1080; SDL_GetWindowSize(g_comp.win, &sw, &sh);
     wl_resource *r = wl_resource_create(c, &wl_output_interface, std::min(v, 3u), id);
@@ -671,8 +693,8 @@ static void render_microui_shell(int ww, int wh) {
                                MU_OPT_NOTITLE | MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
             mu_layout_row(&g_mu, 7, (int[]){ 150, 165, 165, 165, 210, 210, -1 }, 20);
             if (mu_button(&g_mu, "Alt+1: Apps List")) { scan_desktop_apps(); g_apps_open = !g_apps_open; }
-            if (mu_button(&g_mu, "Alt+2: Terminal"))   launch_app("/usr/local/bin/stwl-ultra");
-            if (mu_button(&g_mu, "Alt+3: FAR2L"))      launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal");
+            if (mu_button(&g_mu, "Alt+2: Terminal"))   launch_app("/usr/local/bin/havoc");
+            if (mu_button(&g_mu, "Alt+3: FAR2L"))      launch_app("/usr/local/bin/havoc /usr/bin/far2l --tty --mortal");
             if (mu_button(&g_mu, "Alt+4: Brave"))      launch_app("brave-browser-stable");
             mu_label(&g_mu, "Alt+LDrag: Move Window");
             mu_label(&g_mu, "Alt+RDrag: Resize Window");
@@ -687,13 +709,14 @@ static void render_microui_shell(int ww, int wh) {
         static uint32_t last_hw = 0;
         if (SDL_GetTicks() - last_hw > 2000 || last_hw == 0) { get_hw_status(stat_str, sizeof(stat_str)); last_hw = SDL_GetTicks(); }
 
-        mu_layout_row(&g_mu, 8, (int[]){ 68, 92, 80, 72, 72, 68, 68, -1 }, 26);
+        mu_layout_row(&g_mu, 9, (int[]){ 64, 62, 76, 68, 68, 86, 64, 62, -1 }, 26);
         if (mu_button(&g_mu, g_start_open ? "[Start]" : "Start")) g_start_open = !g_start_open;
         if (mu_button(&g_mu, "Apps"))       { scan_desktop_apps(); g_apps_open = !g_apps_open; }
-        if (mu_button(&g_mu, "Terminal"))   launch_app("/usr/local/bin/stwl-ultra");
-        if (mu_button(&g_mu, "FAR2L"))      launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal");
+        if (mu_button(&g_mu, "Terminal"))   launch_app("/usr/local/bin/havoc");
+        if (mu_button(&g_mu, "FAR2L"))      launch_app("/usr/local/bin/havoc /usr/bin/far2l --tty --mortal");
         if (mu_button(&g_mu, "Brave"))      launch_app("brave-browser-stable");
-        if (mu_button(&g_mu, "Files (mew)")) launch_app("/usr/local/bin/ysw-mew-files");
+        if (mu_button(&g_mu, "pc-havjaff")) launch_app("/usr/local/bin/pc-havjaff");
+        if (mu_button(&g_mu, "Mixer"))      launch_app("/home/nick/spulsenadio/spulsenadio-gui");
         if (mu_button(&g_mu, "Keys"))       { g_show_keys = !g_show_keys; }
         mu_label(&g_mu, stat_str);
         mu_end_window(&g_mu);
@@ -729,8 +752,8 @@ static void render_microui_shell(int ww, int wh) {
                                MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
             mu_layout_row(&g_mu, 1, (int[]){ -1 }, 24);
             if (mu_button(&g_mu, "Installed Apps List  [Alt+1 / Super+D]")) { g_start_open = false; scan_desktop_apps(); g_apps_open = true; }
-            if (mu_button(&g_mu, "Terminal (stwl)      [Alt+2 / Ctrl+Alt+T]")) { g_start_open = false; launch_app("/usr/local/bin/stwl-ultra"); }
-            if (mu_button(&g_mu, "FAR2L File Manager   [Alt+3 / Ctrl+Alt+F]")) { g_start_open = false; launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); }
+            if (mu_button(&g_mu, "Terminal (stwl)      [Alt+2 / Ctrl+Alt+T]")) { g_start_open = false; launch_app("/usr/local/bin/havoc"); }
+            if (mu_button(&g_mu, "FAR2L File Manager   [Alt+3 / Ctrl+Alt+F]")) { g_start_open = false; launch_app("/usr/local/bin/havoc /usr/bin/far2l --tty --mortal"); }
             if (mu_button(&g_mu, "Brave Browser        [Alt+4 / Ctrl+Alt+B]")) { g_start_open = false; launch_app("brave-browser-stable"); }
             if (mu_button(&g_mu, "Snap Left / Right    [Ctrl+Alt+Left/Right]")) { g_start_open = false; }
             if (mu_button(&g_mu, "Maximize / Close     [Ctrl+Alt+M / Q]")) { g_start_open = false; }
@@ -971,23 +994,28 @@ static int on_tick(void *) {
                 };
 
                 if ((km & KMOD_ALT) && sc == SDL_SCANCODE_1) { clear_mods(); scan_desktop_apps(); g_apps_open = !g_apps_open; continue; }
-                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_2) { clear_mods(); launch_app("/usr/local/bin/stwl-ultra"); continue; }
-                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_3) { clear_mods(); launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_2) { clear_mods(); launch_app("/usr/local/bin/havoc"); continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_3) { clear_mods(); launch_app("/usr/local/bin/havoc /usr/bin/far2l --tty --mortal"); continue; }
                 if ((km & KMOD_ALT) && sc == SDL_SCANCODE_4) { clear_mods(); launch_app("brave-browser-stable"); continue; }
                 if ((super_k && sc == SDL_SCANCODE_D) || (ctrl_alt && sc == SDL_SCANCODE_SPACE)) {
                     clear_mods(); scan_desktop_apps(); g_apps_open = !g_apps_open; continue;
                 }
-                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_5) { clear_mods(); launch_app("/usr/local/bin/ysw-mew-files"); continue; }
+                if ((km & KMOD_ALT) && sc == SDL_SCANCODE_5) { clear_mods(); launch_app("/usr/local/bin/pc-havjaff"); continue; }
                 if ((ctrl_alt && sc == SDL_SCANCODE_T) || (super_k && sc == SDL_SCANCODE_RETURN)) {
-                    clear_mods(); launch_app("/usr/local/bin/stwl-ultra"); continue;
+                    clear_mods(); launch_app("/usr/local/bin/havoc"); continue;
                 }
                 if (ctrl_alt && sc == SDL_SCANCODE_F) {
-                    clear_mods(); launch_app("/usr/local/bin/stwl-ultra -e /usr/bin/far2l --tty --mortal"); continue;
+                    clear_mods(); launch_app("/usr/local/bin/havoc /usr/bin/far2l --tty --mortal"); continue;
                 }
                 if (ctrl_alt && sc == SDL_SCANCODE_B) {
                     clear_mods(); launch_app("brave-browser-stable"); continue;
                 }
-                if ((ctrl_alt && sc == SDL_SCANCODE_Q) || ((km & KMOD_ALT) && (km & KMOD_SHIFT) && sc == SDL_SCANCODE_Q)) {
+                if (ctrl_alt && sc == SDL_SCANCODE_ESCAPE) {
+                    wl_display_terminate(g_comp.display);
+                    return 0;
+                }
+                if (((km & KMOD_CTRL) && !(km & KMOD_ALT) && !(km & KMOD_SHIFT) && sc == SDL_SCANCODE_C) ||
+                    (ctrl_alt && sc == SDL_SCANCODE_Q) || ((km & KMOD_ALT) && (km & KMOD_SHIFT) && sc == SDL_SCANCODE_Q)) {
                     clear_mods();
                     if (g_comp.focused && g_comp.focused->xdg_toplevel) xdg_toplevel_send_close(g_comp.focused->xdg_toplevel);
                     continue;
@@ -1042,6 +1070,7 @@ static int on_tick(void *) {
     return 0;
 }
 int main(int, char **) {
+    signal(SIGINT, SIG_IGN);
     mu_init(&g_mu);
     g_mu.text_width = mu_text_w;
     g_mu.text_height = mu_text_h;
@@ -1059,6 +1088,7 @@ int main(int, char **) {
     unsetenv("WAYLAND_DISPLAY");
     unsetenv("SDL_VIDEODRIVER");
     setenv("GTK_CSD", "0", 1);
+    setenv("LD_LIBRARY_PATH", "/home/nick/spulsenadio", 1);
 
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -1085,12 +1115,13 @@ int main(int, char **) {
     printf("Y-SWAY Wayland Compositor listening on WAYLAND_DISPLAY=%s\n", sock);
 
     wl_display_init_shm(g_comp.display);
-    wl_global_create(g_comp.display, &wl_compositor_interface, 4, nullptr, bind_comp);
+    wl_global_create(g_comp.display, &wl_compositor_interface, 6, nullptr, bind_comp);
     wl_global_create(g_comp.display, &xdg_wm_base_interface, 2, nullptr, bind_wm);
     wl_global_create(g_comp.display, &zwlr_layer_shell_v1_interface, 1, nullptr, bind_lshell);
     wl_global_create(g_comp.display, &zxdg_decoration_manager_v1_interface, 1, nullptr, bind_deco);
     wl_global_create(g_comp.display, &wl_seat_interface, 5, nullptr, bind_seat);
     wl_global_create(g_comp.display, &wl_output_interface, 3, nullptr, bind_output);
+    wl_global_create(g_comp.display, &wl_data_device_manager_interface, 3, nullptr, bind_ddm);
 
     g_comp.loop = wl_display_get_event_loop(g_comp.display);
     g_comp.timer = wl_event_loop_add_timer(g_comp.loop, on_tick, nullptr);
