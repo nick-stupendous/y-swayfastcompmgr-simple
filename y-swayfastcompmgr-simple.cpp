@@ -252,14 +252,14 @@ static void destroy_client(wl_resource *r) {
 
 static void surf_attach(wl_client *, wl_resource *r, wl_resource *buf, int32_t, int32_t) {
     Client *cl = (Client *)wl_resource_get_user_data(r);
-    if (cl) cl->buffer = buf;
+    if (cl) { cl->buffer = buf; }
 }
 static void surf_frame(wl_client *c, wl_resource *r, uint32_t id) {
     Client *cl = (Client *)wl_resource_get_user_data(r);
     if (!cl) return;
     if (cl->frame_cb) wl_resource_destroy(cl->frame_cb);
     cl->frame_cb = wl_resource_create(c, &wl_callback_interface, 1, id);
-    wl_resource_set_implementation(cl->frame_cb, nullptr, nullptr, nullptr);
+    wl_resource_set_implementation(cl->frame_cb, nullptr, &cl->frame_cb, [](wl_resource *r){ auto **pp = (wl_resource**)wl_resource_get_user_data(r); if (pp) *pp = nullptr; });
 }
 static void surf_commit(wl_client *, wl_resource *r) {
     Client *cl = (Client *)wl_resource_get_user_data(r);
@@ -895,8 +895,11 @@ static int on_tick(void *) {
             if (in_ui) {
                 int mb = (wbtn == BTN_LEFT) ? MU_MOUSE_LEFT : (wbtn == BTN_RIGHT) ? MU_MOUSE_RIGHT : MU_MOUSE_MIDDLE;
                 g_mu.focus = 0;
+                g_mu.hover_root = nullptr;
                 mu_input_mousemove(&g_mu, mx, my);
                 mu_input_mousedown(&g_mu, mx, my, mb);
+                render_microui_shell(ww, wh);
+                mu_input_mouseup(&g_mu, mx, my, mb);
                 continue;
             }
             if (mx < DESKBAR_W) {
