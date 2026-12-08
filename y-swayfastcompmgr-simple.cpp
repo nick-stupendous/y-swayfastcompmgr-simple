@@ -691,6 +691,7 @@ static void render_microui_shell(int ww, int wh) {
     if (g_show_keys) {
         if (mu_begin_window_ex(&g_mu, "Shortcuts", mu_rect(0, 0, ww, 28),
                                MU_OPT_NOTITLE | MU_OPT_NORESIZE | MU_OPT_NOSCROLL)) {
+            mu_bring_to_front(&g_mu, mu_get_current_container(&g_mu));
             mu_layout_row(&g_mu, 7, (int[]){ 150, 165, 165, 165, 210, 210, -1 }, 20);
             if (mu_button(&g_mu, "Alt+1: Apps List")) { scan_desktop_apps(); g_apps_open = !g_apps_open; }
             if (mu_button(&g_mu, "Alt+2: Terminal"))   launch_app("/usr/local/bin/havoc");
@@ -709,6 +710,7 @@ static void render_microui_shell(int ww, int wh) {
         static uint32_t last_hw = 0;
         if (SDL_GetTicks() - last_hw > 2000 || last_hw == 0) { get_hw_status(stat_str, sizeof(stat_str)); last_hw = SDL_GetTicks(); }
 
+        mu_bring_to_front(&g_mu, mu_get_current_container(&g_mu));
         mu_layout_row(&g_mu, 9, (int[]){ 64, 62, 76, 68, 68, 86, 64, 62, -1 }, 26);
         if (mu_button(&g_mu, g_start_open ? "[Start]" : "Start")) g_start_open = !g_start_open;
         if (mu_button(&g_mu, "Apps"))       { scan_desktop_apps(); g_apps_open = !g_apps_open; }
@@ -892,6 +894,7 @@ static int on_tick(void *) {
             bool in_ui = (my >= wh - PANEL_H) || (g_show_keys && my < 28) || (g_start_open && mx < 292 && my >= wh - PANEL_H - 264) || (g_apps_open && mx >= 12 && mx <= 392 && my >= 36 && my <= wh - PANEL_H - 12);
             if (in_ui) {
                 int mb = (wbtn == BTN_LEFT) ? MU_MOUSE_LEFT : (wbtn == BTN_RIGHT) ? MU_MOUSE_RIGHT : MU_MOUSE_MIDDLE;
+                g_mu.focus = 0;
                 mu_input_mousemove(&g_mu, mx, my);
                 mu_input_mousedown(&g_mu, mx, my, mb);
                 continue;
